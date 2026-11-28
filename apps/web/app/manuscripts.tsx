@@ -9,7 +9,7 @@ import {
 } from './api';
 import { pushToast } from './toast';
 import { askConfirm } from './confirm-dialog';
-import { Empty, Feedback, Loading, PageHeader, PlatformIcon, ReviewPicture, StatGrid, type StatCardItem } from './ui';
+import { Empty, Feedback, Loading, PageHeader, PlatformIcon, ReviewPicture, StatGrid, TaskBadge, type StatCardItem } from './ui';
 
 type ReviewFilter = 'all' | 'pending' | 'returned';
 
@@ -268,7 +268,7 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
     || account.operator?.toLowerCase().includes(query));
   const matchingIds = matching.filter((account) => targets.includes(account)).map(({ id }) => id);
   const allMatchingSelected = matchingIds.length > 0 && matchingIds.every((id) => selection.includes(id));
-  const activeGroups = (groups.data ?? []).filter((item) => accounts.some((acc) => acc.groupId === item.id));
+  const activeGroups = (groups.data ?? []).filter((item) => targets.some((acc) => acc.groupId === item.id));
   function selectByMatrixGroup(matrixGroup: MatrixGroup) {
     const inGroup = accounts.filter((acc) => acc.groupId === matrixGroup.id);
     const compatibleIds = targets.filter((acc) => acc.groupId === matrixGroup.id).map(({ id }) => id);
@@ -383,7 +383,22 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
         </button>}
         {matching.length === 0 ? <p className="muted small" role="status">没有匹配的账号，请试试其他关键词。</p>
           : <ul className="schedule-account-list">
-            {matching.map((account) => <li key={account.id}><label>
+            {matching.map((account) => {
+              const option = optionFor(account)!;
+              if (option.existingTaskId) return <li key={account.id} className="schedule-existing-task">
+                <div className="section-line">
+                  <strong>{cleanAccountName(account.displayName)}</strong>
+                  {option.existingTaskStatus && <TaskBadge status={option.existingTaskStatus} />}
+                </div>
+                <p className="muted small">该账号已有 V{eligible.version} 的发布任务{option.existingTaskMode ? `（${publishModeLabel[option.existingTaskMode]}）` : ''}。</p>
+                <p className="muted small">{option.existingTaskStatus === 'canceled'
+                  ? '原任务已取消，记录仍保留。当前不能直接为同一账号、同一版本重复创建任务。'
+                  : '请在原任务中查看进度、调整排期或核对发布结果，避免重复投稿。'}</p>
+                <button type="button" className="button compact" onClick={() => onSchedule(option.existingTaskId!)}>
+                  查看已有任务<ChevronRight size={15} aria-hidden="true" />
+                </button>
+              </li>;
+              return <li key={account.id}><label>
               <input type="checkbox" checked={selection.includes(account.id)}
                 disabled={!targets.includes(account)}
                 onChange={(event) => selectAccounts([account.id], event.currentTarget.checked)} />
@@ -400,15 +415,14 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
                   </option>)}
                 </select>
               </label>
-              <details className="muted small"><summary>查看发布方式与不可用原因</summary>
+              <details className="muted small" open={!targets.includes(account)}><summary>查看发布方式与不可用原因</summary>
                 <ul>{optionFor(account)?.modes.map((item) => <li key={item.mode}>{publishModeLabel[item.mode]}：{item.reason ?? '可用'}</li>)}</ul>
               </details>
-              {optionFor(account)?.existingTaskId && <button type="button" className="text-button"
-                onClick={() => onSchedule(optionFor(account)!.existingTaskId!)}>查看已有任务</button>}
               {modes[account.id] && !optionFor(account)?.modes.some((item) => item.mode === modes[account.id] && item.available)
                 && <p className="muted small" role="status">当前选择的方式不可用，请查看原因并重新选择。</p>}
               {modeFor(account) === 'local_browser' && <p className="muted small">先生成已审交接包，再从任务打开对应账号浏览器；完成投稿后手动回填结果。</p>}
-            </li>)}
+            </li>;
+            })}
           </ul>}
       </fieldset>}
       {targets.length > 0 && <>

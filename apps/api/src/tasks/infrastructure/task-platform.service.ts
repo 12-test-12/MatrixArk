@@ -146,8 +146,12 @@ export class TaskPlatformService {
   }
 
   async publishOptions(tx: Prisma.TransactionClient, account: ChannelAccount, variant: PublishableVariant, now: Date, trial: boolean) {
-    const existing = await tx.publishTask.findFirst({ where: { accountId: account.id, variantId: variant.id }, select: { id: true } });
+    const existing = await tx.publishTask.findFirst({ where: { accountId: account.id, variantId: variant.id },
+      select: { id: true, status: true, selectedMode: true, executionChannel: true } });
+    const previousChannel = existing?.executionChannel;
     if (existing) return { accountId: account.id, variantId: variant.id, recommended: null, existingTaskId: existing.id,
+      existingTaskStatus: existing.status,
+      existingTaskMode: existing.selectedMode ?? (previousChannel === 'official' ? 'official_api' : previousChannel === 'sandbox' ? 'sandbox' : previousChannel === 'manual' ? 'manual_handoff' : null),
       modes: PUBLISH_MODES.map((mode) => ({ mode, available: false, reason: '该账号与版本已有任务，请查看原任务，避免重复发布' })) };
     const modes = await Promise.all(PUBLISH_MODES.map(async (mode) => {
       try {

@@ -1910,6 +1910,26 @@ textarea {
   min-width: 0;
 }
 
+.schedule-account-list:has(> li:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.schedule-account-list > .schedule-existing-task {
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subcard);
+}
+
+.schedule-account-list > .schedule-existing-task > p {
+  padding: 0;
+  margin: 0;
+}
+
+.schedule-existing-task > .button {
+  justify-self: start;
+}
+
 .schedule-account-list .publish-mode-field {
   grid-template-columns: minmax(0, 1fr);
   cursor: default;

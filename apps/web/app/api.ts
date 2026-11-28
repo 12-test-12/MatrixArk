@@ -124,6 +124,7 @@ export const publishModeLabel: Record<PublishMode, string> = {
   official_api: '官方 API', local_browser: '本地浏览器辅助', manual_handoff: '人工交接', sandbox: '沙箱模拟',
 };
 export type PublishOption = { accountId: string; variantId: string; recommended: PublishMode | null; existingTaskId?: string;
+  existingTaskStatus?: TaskStatus; existingTaskMode?: PublishMode | null;
   modes: { mode: PublishMode; available: boolean; reason: string | null }[] };
 export type TaskDetail = Task & {
   notificationDeliveries?: {

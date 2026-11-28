@@ -21,7 +21,7 @@ const account = { id: 'account', workspaceId: 'workspace', platform: 'bilibili',
   archivedAt: null, rateLimitedUntil: null };
 const variant = { id: 'variant', workspaceId: 'workspace', platform: 'bilibili', assets: [], title: 'Fixture', body: 'body', tags: [] };
 function setup() {
-  let app = true, busy = false, browserReady = true;
+  let app = true, busy = false, browserReady = true, existingTask = null;
   const calls = [];
   const platform = { platform: 'bilibili', credentials: () => ({ access_token: 'fixture' }),
     options: async () => app ? {} : undefined, errors: { unavailableApplication: '应用配置失效' },
@@ -30,12 +30,13 @@ function setup() {
     kind, platforms: ['bilibili'], contentPolicy: { supportsVideo: kind !== 'official', validate() {} },
     supportsMetrics: kind === 'official', create: () => ({ kind }),
   })));
-  const tx = { publishTask: { findFirst: async () => busy ? { id: 'unfinished' } : null } };
+  const tx = { publishTask: { findFirst: async ({ where }) => where.variantId ? existingTask : busy ? { id: 'unfinished' } : null } };
   const profiles = { requireVerified: async (...args) => {
     calls.push(args); if (!browserReady) throw new (await import('@nestjs/common')).ConflictException('Profile 不可用');
   } };
   const service = new TaskPlatformService(tx, registry, [platform], profiles);
   return { service, tx, calls, setApp: (value) => { app = value; }, setBusy: (value) => { busy = value; },
+    setExisting: (value) => { existingTask = value; },
     setBrowser: (value) => { browserReady = value; } };
 }
 
@@ -77,7 +78,7 @@ test('浏览器推荐依赖本机已核验 Profile；OAuth openid 不能冒充 U
 });
 
 test('应用、Scope、待核实任务和试用边界均在后端预检', async () => {
-  const { service, tx, setApp, setBusy } = setup();
+  const { service, tx, setApp, setBusy, setExisting } = setup();
   setApp(false);
   await assert.rejects(() => service.requireReady(tx, account, variant, now, false, 'official_api'), /应用配置失效/);
   assert.equal(await service.requireReady(tx, account, variant, now, false, 'manual_handoff'), 'manual');
@@ -85,10 +86,16 @@ test('应用、Scope、待核实任务和试用边界均在后端预检', async 
   await assert.rejects(() => service.requireReady(tx, { ...account, authScope: ['USER_INFO'] }, variant, now, false, 'official_api'), /Scope/);
   setBusy(true);
   await assert.rejects(() => service.requireReady(tx, account, variant, now, false, 'manual_handoff'), /未完成的发布任务/);
+  setExisting({ id: 'unfinished', status: 'canceled', selectedMode: null, executionChannel: 'manual' });
   const existing = await service.publishOptions(tx, account, variant, now, false);
   assert.equal(existing.existingTaskId, 'unfinished');
+  assert.equal(existing.existingTaskStatus, 'canceled');
+  assert.equal(existing.existingTaskMode, 'manual_handoff', '历史任务按实际执行通道展示，不能误用当前账号通道');
   assert.equal(existing.recommended, null);
   assert.ok(existing.modes.every((mode) => !mode.available));
+  setExisting({ id: 'history', status: 'canceled', selectedMode: null, executionChannel: null });
+  assert.equal((await service.publishOptions(tx, account, variant, now, false)).existingTaskMode, null,
+    '实际执行方式未记录的历史任务不能猜测成当前账号通道');
   setBusy(false);
   const previous = config.trialAvailable;
   try {
