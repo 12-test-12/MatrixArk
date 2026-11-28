@@ -2283,6 +2283,112 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     assert.equal((await call(endpoint, { cookie: modesCookie })).data.items.find((item) => item.accountId === browserAccount.id).recommended, null);
   });
 
+  await t.test('任务指派、拒绝、转交和并发认领不改变发布状态，权限及提醒随接单人更新', async () => {
+    const { data: manager, cookie: managerCookie } = await register('assignment-owner');
+    const { data: alice, cookie: aliceCookie } = await register('assignment-alice');
+    const { data: bob, cookie: bobCookie } = await register('assignment-bob');
+    const { data: viewer, cookie: viewerCookie } = await register('assignment-viewer');
+    const ws = manager.workspaces[0].id, prefix = `/workspaces/${ws}`;
+    const send = (path, body, status = 201, actor = managerCookie) => call(prefix + path, { cookie: actor, method: 'POST', body, status });
+    const memberA = await prisma.membership.create({ data: { workspaceId: ws, userId: alice.user.id, role: 'operator' } });
+    await prisma.membership.create({ data: { workspaceId: ws, userId: bob.user.id, role: 'operator' } });
+    await prisma.membership.create({ data: { workspaceId: ws, userId: viewer.user.id, role: 'viewer' } });
+    const { data: draft } = await send('/manuscripts', { title: '协作发布测试', body: '协作发布正文'.repeat(40), tags: [] });
+    await send(`/manuscripts/${draft.id}/assets`, file(sourcePng));
+    const { data: [version] } = await send(`/manuscripts/${draft.id}/generate`, { platforms: ['xiaohongshu'] });
+    await send(`/variants/${version.id}/confirm`, {});
+    const newAccount = (name) => prisma.channelAccount.create({ data: { workspaceId: ws, platform: 'xiaohongshu',
+      channelKind: 'manual', accessMethod: 'qr_login', externalId: randomUUID(), displayName: name,
+      authCheckedAt: new Date(), authStatus: 'active' } });
+    const accountA = await newAccount('指派账号');
+    const payload = { variantIds: [version.id], accountIds: [accountA.id], scheduledAt: new Date(Date.now() + 3_600_000).toISOString(),
+      accountModes: { [accountA.id]: 'manual_handoff' }, assigneeId: alice.user.id };
+    await send('/tasks', { ...payload, assigneeId: other.user.id }, 409);
+    await send('/tasks', { ...payload, assigneeId: viewer.user.id }, 409);
+    const { data: { items: [first] } } = await send('/tasks', payload);
+    const path = `/tasks/${first.id}`, assignment = path + '/assignment';
+    const get = async () => (await call(prefix + path, { cookie: managerCookie })).data;
+    assert.equal((await get()).assignmentStatus, 'pending');
+    assert.equal((await get()).proposedAssignee.id, alice.user.id);
+    assert.equal((await get()).assignee, null);
+    assert.equal(await prisma.notificationDelivery.count({ where: { taskId: first.id, kind: 'assignment_changed' } }), 2);
+    await send('/tasks', { ...payload, assigneeId: bob.user.id }, 200);
+    assert.equal((await get()).proposedAssignee.id, alice.user.id, '排期重放不能偷偷改派');
+    await call(prefix + path, { cookie: viewerCookie });
+    await send(assignment, { action: 'accept', version: 1 }, 403, bobCookie);
+    await send(assignment, { action: 'accept', version: 1 }, 403, viewerCookie);
+    await send(assignment, { action: 'decline', version: 1, reason: '' }, 400, aliceCookie);
+    await send(assignment, { action: 'assign', version: 1, assigneeId: bob.user.id, reason: '试图自行改派' }, 403, aliceCookie);
+    await send(path + '/result', { state: 'published', remoteUrl: 'https://example.test/before-accept' }, 403, aliceCookie);
+    await send(assignment, { action: 'decline', version: 1, reason: '当前没有对应账号登录环境' }, 200, aliceCookie);
+    assert.equal((await get()).assignmentStatus, 'unassigned');
+    assert.equal((await get()).status, 'scheduled');
+    await send(assignment, { action: 'assign', version: 2, assigneeId: alice.user.id, reason: '环境已准备，请接单' }, 200);
+    await send(assignment, { action: 'accept', version: 3 }, 200, aliceCookie);
+    await send(assignment, { action: 'accept', version: 3 }, 409, aliceCookie);
+    await call(prefix + `/members/${memberA.id}`, { cookie: managerCookie, method: 'PATCH', body: { role: 'viewer' }, status: 409 });
+    await call(prefix + `/members/${memberA.id}`, { cookie: managerCookie, method: 'DELETE', status: 409 });
+    await assert.rejects(() => prisma.membership.delete({ where: { id: memberA.id } }), /MA002|未完成任务/);
+    const mine = (actor) => call(prefix + '/tasks?assignment=mine', { cookie: actor });
+    assert.ok((await mine(aliceCookie)).data.items.some((item) => item.id === first.id));
+    assert.ok(!(await mine(bobCookie)).data.items.some((item) => item.id === first.id));
+    const { TaskClaimService } = await import('../dist/tasks/dispatch/task-claim.service.js');
+    const handoff = async (task) => {
+      await prisma.publishTask.update({ where: { id: task.id }, data: { scheduledAt: new Date(0) } });
+      return api.get(TaskClaimService).claim({ ...task, workspaceId: ws, variant: { manuscriptId: draft.id } });
+    };
+    assert.equal(await handoff(first), true);
+    await send(assignment, { action: 'request_transfer', version: 4, reason: '排期冲突，需要其他成员接手' }, 200, aliceCookie);
+    assert.equal((await get()).assigneeId, alice.user.id);
+    assert.equal((await get()).status, 'handed_off');
+    await send(assignment, { action: 'assign', version: 5, assigneeId: bob.user.id, reason: '请协助接手' }, 200);
+    assert.equal((await get()).assigneeId, alice.user.id, '接单前原执行人继续负责');
+    await send(assignment, { action: 'decline', version: 6, reason: '今天无法完成' }, 200, bobCookie);
+    assert.equal((await get()).assigneeId, alice.user.id);
+    await send(assignment, { action: 'assign', version: 7, assigneeId: bob.user.id, reason: '时间已协调，请接手' }, 200);
+    await send(assignment, { action: 'accept', version: 8 }, 200, bobCookie);
+    await send(path + '/result', { state: 'published', remoteUrl: 'https://example.test/alice' }, 403, aliceCookie);
+    await send(path + '/result', { state: 'published', remoteUrl: 'https://example.test/bob' }, 200, bobCookie);
+    assert.equal((await get()).assignmentStatus, 'accepted');
+    assert.equal((await get()).status, 'published');
+    assert.equal((await get()).assigneeId, bob.user.id);
+    assert.ok((await get()).events.some((event) => event.details?.assignmentAction === 'decline' && event.reason === '今天无法完成'));
+    await send(assignment, { action: 'assign', version: 9, assigneeId: alice.user.id, reason: '结束后不能改派' }, 409);
+    await call(prefix + `/members/${memberA.id}`, { cookie: managerCookie, method: 'DELETE' });
+
+    const accountB = await newAccount('认领账号');
+    const { data: { items: [pool] } } = await send('/tasks', { ...payload, accountIds: [accountB.id], assigneeId: null,
+      accountModes: { [accountB.id]: 'manual_handoff' } });
+    const { NotificationsService } = await import('../dist/notifications/notifications.service.js');
+    const { TaskAssignmentService } = await import('../dist/tasks/application/task-assignment.service.js');
+    const notifications = api.get(NotificationsService), enqueue = notifications.enqueueAssignment;
+    notifications.enqueueAssignment = async () => { throw new Error('Fixture notification persistence failure'); };
+    try {
+      await assert.rejects(() => api.get(TaskAssignmentService).change(ws, pool.id, manager.user.id, 'owner', {
+        action: 'assign', assigneeId: bob.user.id, reason: '验证事务回滚', version: 0,
+      }), /Fixture notification persistence failure/);
+    } finally { notifications.enqueueAssignment = enqueue; }
+    const rolledBack = await prisma.publishTask.findUniqueOrThrow({ where: { id: pool.id } });
+    assert.equal(rolledBack.assignmentVersion, 0);
+    assert.equal(rolledBack.proposedAssigneeId, null);
+    assert.equal(await prisma.taskEvent.count({ where: { taskId: pool.id, kind: 'note' } }), 0);
+    const race = await Promise.all([aliceCookie, bobCookie].map((actor) => fetch(base + prefix + `/tasks/${pool.id}/assignment`, {
+      method: 'POST', headers: { cookie: actor, 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', version: 0 }),
+    })));
+    // Alice 已退出工作室，不能认领；另建成员恢复后再测试两个合法成员的竞态。
+    assert.deepEqual(race.map((response) => response.status).sort(), [200, 403]);
+    await prisma.membership.create({ data: { workspaceId: ws, userId: alice.user.id, role: 'operator' } });
+    const accountC = await newAccount('并发认领账号');
+    const { data: { items: [concurrent] } } = await send('/tasks', { ...payload, accountIds: [accountC.id], assigneeId: null,
+      accountModes: { [accountC.id]: 'manual_handoff' } });
+    const parallel = await Promise.all([aliceCookie, bobCookie].map((actor) => fetch(base + prefix + `/tasks/${concurrent.id}/assignment`, {
+      method: 'POST', headers: { cookie: actor, 'content-type': 'application/json' }, body: JSON.stringify({ action: 'claim', version: 0 }),
+    })));
+    assert.deepEqual(parallel.map((response) => response.status).sort(), [200, 409]);
+    assert.equal(await prisma.taskEvent.count({ where: { taskId: concurrent.id, details: { path: ['assignmentAction'], equals: 'claim' } } }), 1);
+    assert.ok(!(await call(prefix + '/tasks?assignment=unassigned', { cookie: managerCookie })).data.items.some((item) => item.id === concurrent.id));
+  });
+
   await t.test('WorkerModule 独立启动、有界并发、租约心跳续期与积压监控', async (workerTest) => {
     const { ModulesContainer } = await import('@nestjs/core');
     const { BilibiliAdapter } = await import('@matrixark/adapters');

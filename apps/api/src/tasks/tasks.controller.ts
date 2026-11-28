@@ -3,7 +3,7 @@ import {
   UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { adjustTaskScheduleSchema, cancelTaskSchema, recordResultSchema, scheduleTasksSchema, TASK_STATUSES, verifyTaskSchema } from '@matrixark/shared';
+import { adjustTaskScheduleSchema, cancelTaskSchema, recordResultSchema, scheduleTasksSchema, TASK_STATUSES, verifyTaskSchema, taskAssignmentSchema } from '@matrixark/shared';
 import type { Role } from '@prisma/client';
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -19,6 +19,7 @@ const listSchema = z.object({
   status: z.enum(TASK_STATUSES).optional(),
   accountId: z.string().min(1).max(128).optional(),
   manuscriptId: z.string().min(1).max(128).optional(),
+  assignment: z.enum(['mine', 'unassigned']).optional(),
   cursor: z.string().min(1).max(2048).regex(/^[A-Za-z0-9_-]+$/).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
@@ -66,8 +67,10 @@ export class TasksController {
   }
 
   @Get()
-  list(@Param('workspaceId') workspaceId: string, @Query() query: unknown) {
-    return this.tasks.list(workspaceId, parse(listSchema, query));
+  list(@CurrentUser() user: SessionUser, @Param('workspaceId') workspaceId: string, @Query() query: unknown) {
+    const { assignment, ...input } = parse(listSchema, query);
+    return this.tasks.list(workspaceId, { ...input,
+      ...(assignment === 'mine' && { assignedUserId: user.id }), ...(assignment === 'unassigned' && { unassigned: true }) });
   }
 
   @Get('performance')
@@ -95,6 +98,14 @@ export class TasksController {
     return this.tasks.changeSchedule(workspaceId, id, user.id, parse(adjustTaskScheduleSchema, body).scheduledAt, 'reschedule');
   }
 
+  @Post(':id/assignment')
+  @HttpCode(200)
+  changeAssignment(@CurrentRole() role: Role, @CurrentUser() user: SessionUser, @Param('workspaceId') workspaceId: string,
+    @Param('id') id: string, @Body() body: unknown) {
+    assertCan(role, 'task:result');
+    return this.tasks.changeAssignment(workspaceId, id, user.id, role, parse(taskAssignmentSchema, body));
+  }
+
   @Post(':id/cancel')
   @HttpCode(200)
   cancel(@CurrentRole() role: Role, @CurrentUser() user: SessionUser, @Param('workspaceId') workspaceId: string,
@@ -108,7 +119,7 @@ export class TasksController {
   verify(@CurrentRole() role: Role, @CurrentUser() user: SessionUser, @Param('workspaceId') workspaceId: string,
     @Param('id') id: string, @Body() body: unknown) {
     assertCan(role, 'task:result');
-    return this.tasks.verify(workspaceId, id, user.id, parse(verifyTaskSchema, body));
+    return this.tasks.verify(workspaceId, id, user.id, parse(verifyTaskSchema, body), role);
   }
 
   @Post(':id/resume')
@@ -143,20 +154,21 @@ export class TasksController {
   @HttpCode(200)
   openBrowser(
     @CurrentRole() role: Role,
+    @CurrentUser() user: SessionUser,
     @Param('workspaceId') workspaceId: string,
     @Param('id') id: string,
     @Body() body: unknown,
   ) {
     assertCan(role, 'task:result');
     const options = body === undefined || body === null ? {} : parse(browserOpenSchema, body);
-    return this.tasks.openBrowser(workspaceId, id, options);
+    return this.tasks.openBrowser(workspaceId, id, user.id, role, options);
   }
 
   @Post(':id/browser/close')
   @HttpCode(200)
-  closeBrowser(@CurrentRole() role: Role, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
+  closeBrowser(@CurrentRole() role: Role, @CurrentUser() user: SessionUser, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
     assertCan(role, 'task:result');
-    return this.tasks.closeBrowser(workspaceId, id);
+    return this.tasks.closeBrowser(workspaceId, id, user.id, role);
   }
 
   @Post(':id/evidence')

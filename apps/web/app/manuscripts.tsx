@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import {
   api, canEdit, canReview, cleanAccountName, fileBody, formatTime, imageUrl, platforms, post, publishModeLabel, publishPlatformLabel, useAction, useResource,
-  type Account, type Manuscript, type ManuscriptSummary, type ManuscriptVariant, type MatrixGroup, type Platform, type PublishMode, type PublishOption, type Role, type Variant,
+  type Account, type Manuscript, type ManuscriptSummary, type ManuscriptVariant, type MatrixGroup, type Platform, type PublishMode, type PublishOption, type Role, type Variant, type WorkspaceMember,
 } from './api';
 import { pushToast } from './toast';
 import { askConfirm } from './confirm-dialog';
@@ -238,6 +238,8 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
 }) {
   const action = useAction();
   const groups = useResource<MatrixGroup[]>(scope + '/accounts/groups');
+  const members = useResource<WorkspaceMember[]>(scope + '/members');
+  const [assigneeId, setAssigneeId] = useState('');
   const options = useResource<{ items: PublishOption[] }>(variants.length
     ? scope + '/tasks/publish-options?variantIds=' + variants.map(({ id }) => id).join(',') : null, 10_000);
   const [modes, setModes] = useState<Record<string, PublishMode>>({});
@@ -303,6 +305,7 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
         variantIds: variants.filter(({ platform }) => selected.some((account) => account.platform === platform)).map(({ id }) => id),
         accountIds: selected.map(({ id }) => id),
         accountModes: Object.fromEntries(selected.map((account) => [account.id, modeFor(account)])),
+        assigneeId: assigneeId || null,
         scheduledAt: date.toISOString(),
         ...(useJitter ? { jitter: { enabled: true, minSeconds: 30, maxSeconds: 180 } } : {}),
       });
@@ -426,6 +429,16 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
           </ul>}
       </fieldset>}
       {targets.length > 0 && <>
+        <label>任务执行人（本次所选账号）
+          <select value={assigneeId} disabled={action.busy || members.loading || Boolean(members.error)} onChange={(event) => setAssigneeId(event.target.value)}>
+            <option value="">未分配，由团队认领</option>
+            {(members.data ?? []).filter((member) => ['owner', 'editor', 'operator'].includes(member.role)).map((member) => <option key={member.user.id} value={member.user.id}>
+              {member.user.name}（{member.user.email}）
+            </option>)}
+          </select>
+          <small>指定后等待本人接单；不指定时进入团队未分配队列。账号负责人文字不会自动作为执行人。</small>
+        </label>
+        {members.error && <><Feedback error={members.error} /><button type="button" className="text-button" onClick={members.refresh}>重试加载可指派成员</button></>}
         <p className="muted small schedule-selection" role="status">
           {selected.length ? `已选 ${selected.length} 个账号 · ${platforms.map((item) => {
             const count = selected.filter((account) => account.platform === item).length;

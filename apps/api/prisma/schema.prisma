@@ -79,6 +79,7 @@ enum TaskEventKind {
 }
 
 enum NotificationKind {
+  assignment_changed
   handoff_ready
   overdue_reminder
 }
@@ -144,6 +145,9 @@ model User {
   archivedAccounts     ChannelAccount[]
   tasks                PublishTask[]         @relation("TaskAuthor")
   canceledTasks        PublishTask[]         @relation("TaskCanceler")
+  assignedTasks        PublishTask[]         @relation("TaskAssignee")
+  proposedTasks        PublishTask[]         @relation("TaskProposedAssignee")
+  delegatedTasks       PublishTask[]         @relation("TaskAssigner")
   recordedResults      PublishResult[]
   publicationMetrics   PublicationMetrics[]
   metricSnapshots      PublicationMetricSnapshot[]
@@ -551,6 +555,14 @@ model PublishTask {
   variantContentHash String       @db.Char(64)
   executionChannel   ChannelKind?
   selectedMode       String?
+  assigneeId         String?
+  proposedAssigneeId String?
+  assignedById       String?
+  assignedAt         DateTime?    @db.Timestamptz(3)
+  acceptedAt         DateTime?    @db.Timestamptz(3)
+  assignmentStatus   String       @default("unassigned")
+  assignmentVersion  Int          @default(0)
+  assignmentNote     String?
   leaseId            String?      @db.Uuid
   leaseExpiresAt     DateTime?    @db.Timestamptz(3)
   canceledAt         DateTime?    @db.Timestamptz(3)
@@ -562,6 +574,9 @@ model PublishTask {
   account                ChannelAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   createdBy              User                   @relation("TaskAuthor", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: NoAction)
   canceledBy             User?                  @relation("TaskCanceler", fields: [canceledById], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  assignee               User?                  @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  proposedAssignee       User?                  @relation("TaskProposedAssignee", fields: [proposedAssigneeId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  assignedBy             User?                  @relation("TaskAssigner", fields: [assignedById], references: [id], onDelete: Restrict, onUpdate: NoAction)
   result                 PublishResult?
   assets                 Asset[]
   events                 TaskEvent[]
@@ -572,6 +587,8 @@ model PublishTask {
   @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)], map: "PublishTask_workspace_cursor_idx")
   @@index([workspaceId, status, createdAt(sort: Desc), id(sort: Desc)], map: "PublishTask_workspace_status_idx")
   @@index([accountId, status], map: "PublishTask_account_status_idx")
+  @@index([workspaceId, assigneeId, status])
+  @@index([workspaceId, proposedAssigneeId, status])
 }
 
 model PublishResult {

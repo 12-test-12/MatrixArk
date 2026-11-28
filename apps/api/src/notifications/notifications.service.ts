@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { type AccountAccessMethod, type ChannelKind, type NotificationDelivery, type NotificationKind,
-  type NotificationSetting, type Platform, type Prisma } from '@prisma/client';
+  type NotificationSetting, type Platform, type Prisma, type PublishTask } from '@prisma/client';
 import { config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { isUnverifiedBilibiliAccount } from '../accounts/publish-account';
@@ -153,6 +153,16 @@ export class NotificationsService {
     });
   }
 
+  async enqueueAssignment(tx: Prisma.TransactionClient,
+    task: Pick<PublishTask, 'id' | 'workspaceId' | 'assignmentVersion' | 'assignmentStatus'>, at: Date) {
+    const rounds = task.assignmentStatus === 'accepted' ? ['now'] : ['now', 'reminder'];
+    await tx.notificationDelivery.createMany({ data: rounds.map((round) => {
+      const scheduledAt = round === 'now' ? at : new Date(at.getTime() + 30 * minute);
+      return { workspaceId: task.workspaceId, taskId: task.id, kind: 'assignment_changed' as const,
+        dedupeKey: `assignment:${task.assignmentVersion}:${round}`, scheduledAt, nextAttemptAt: scheduledAt };
+    }), skipDuplicates: true });
+  }
+
   async deliverDue(signal?: AbortSignal) {
     const now = await databaseTime(this.prisma);
     const due = await this.prisma.notificationDelivery.findMany({
@@ -171,7 +181,7 @@ export class NotificationsService {
       const { delivery, setting, text } = claimed;
       const current = await this.prisma.notificationDelivery.findUnique({
         where: { id: delivery.id },
-        include: { task: { select: { status: true, handedOffAt: true, executionChannel: true,
+        include: { task: { select: { status: true, handedOffAt: true, executionChannel: true, assignmentVersion: true, assignmentStatus: true,
           account: { select: { platform: true, channelKind: true, accessMethod: true, externalId: true } } } },
           workspace: { select: { notificationSetting: true } } },
       });
@@ -196,8 +206,14 @@ export class NotificationsService {
 
   private isStillWaiting(delivery: NotificationDelivery, task: {
     status: string; handedOffAt: Date | null; executionChannel: string | null;
+    assignmentVersion: number; assignmentStatus: string;
     account: { platform: Platform; channelKind: ChannelKind; accessMethod: AccountAccessMethod; externalId: string | null };
   }) {
+    if (delivery.kind === 'assignment_changed') {
+      return !['published', 'canceled'].includes(task.status)
+        && (delivery.dedupeKey === `assignment:${task.assignmentVersion}:now`
+          || (task.assignmentStatus !== 'accepted' && delivery.dedupeKey === `assignment:${task.assignmentVersion}:reminder`));
+    }
     // 人工交接提醒覆盖小红书和已核验的 B 站账号；历史仅 UID 的 B 站账号连交接包都被拦截，不再提醒。
     // 官方投稿熔断后保留原执行通道供审计，已交接任务同样需要提醒运营回填。
     return task.status === 'handed_off' && (task.executionChannel === 'manual' || task.executionChannel === 'official') && task.handedOffAt
@@ -214,6 +230,7 @@ export class NotificationsService {
           variant: { select: { title: true } },
           account: { select: { displayName: true, operator: true, platform: true, channelKind: true, accessMethod: true, externalId: true } },
           createdBy: { select: { name: true, email: true } },
+          assignee: { select: { name: true } }, proposedAssignee: { select: { name: true } },
         } }, workspace: { select: { notificationSetting: true, name: true, trialOwnerId: true } } },
       });
       if (!delivery) return;
@@ -244,13 +261,23 @@ export class NotificationsService {
           leaseId: randomUUID(), leaseExpiresAt: new Date(now.getTime() + 20_000) },
       });
       const { variant, account, createdBy } = delivery.task;
-      const headline = delivery.kind === 'handoff_ready' ? '发布任务待交接处理' : '发布任务交接后 4 小时仍未回填';
+      const waiting = delivery.task.assignmentStatus === 'pending' ? '等待指定成员接单'
+        : delivery.task.assignmentStatus === 'transfer_requested' ? '执行人请求转交，请负责人改派'
+          : delivery.task.assignee ? '已接单，等待处理' : '未分配，有执行权限的成员可认领';
+      const headline = delivery.kind === 'assignment_changed'
+        ? delivery.dedupeKey.endsWith(':reminder') ? '任务分工超过 30 分钟仍待处理' : '任务分工更新'
+        : delivery.kind === 'handoff_ready' ? '发布任务待交接处理' : '发布任务交接后 4 小时仍未回填';
       const platformText = account.platform === 'xiaohongshu' ? '小红书' : 'B 站';
       const text = [`MatrixArk · ${headline}`, `${delivery.workspace.name} · ${platformText} · ${account.displayName}`,
         variant.title,
         `任务创建人：${createdBy.name}（账号：${createdBy.email}）`,
         `发布账号负责人：${account.operator?.trim() || '未填写'}`,
-        '请在工作台打开「发布任务 → 待回填」查看并处理。',
+        `当前执行人：${delivery.task.assignee?.name || '未落实'}`,
+        ...(delivery.task.proposedAssignee ? [`待接单人：${delivery.task.proposedAssignee.name}`] : []),
+        `承接状态：${waiting}`,
+        ...(delivery.task.assignmentNote ? [`分工说明：${delivery.task.assignmentNote}`] : []),
+        delivery.task.assignee && delivery.task.proposedAssignee ? '新执行人接单前，原执行人继续负责。' : '任务创建人负责跟进承接，工作室负责人或编辑可以重新指派。',
+        '请在工作台打开「发布任务」，在「我的任务」接单或说明无法承接原因；未分配任务可在「未分配」认领。',
         ...(config.publicBaseUrl ? [config.publicBaseUrl] : [])].join('\n').replaceAll('<', '＜').replaceAll('>', '＞');
       return { delivery: claimed, setting, text };
     });

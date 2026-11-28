@@ -63,6 +63,8 @@ BEGIN
     ASSERT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
       AND table_name = 'PublishTask' AND column_name = 'selectedMode'), 'Missing task publish mode';
     ASSERT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'PublishTask_mode_channel_check'), 'Missing publish mode/channel guard';
+    ASSERT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'PublishTask_assignment_check'), 'Missing task assignment invariant';
+    ASSERT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'Membership_assigned_tasks'), 'Missing assigned-member guard';
   ASSERT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = to_regclass('"PublishTask_one_dispatching_per_account"')
     AND indisunique AND indisvalid AND indpred IS NOT NULL), 'Missing account dispatch constraint';
   ASSERT NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'

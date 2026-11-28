@@ -11,6 +11,8 @@ import { copyText } from './clipboard';
 import { pushToast } from './toast';
 import { Empty, Feedback, Loading, PageHeader, TaskBadge } from './ui';
 import { roleView } from './workbench';
+import { TaskAssignment, assignmentSummary, canExecuteTask } from './task-assignment';
+import type { WorkspaceMember } from './api';
 
 const primaryFilters = [
   { value: '', label: '全部任务', tone: 'neutral' },
@@ -31,7 +33,7 @@ const secondaryFilters = [
 ] as const;
 
 const eventLabels: Record<string, string> = {
-  created: '创建排期', claimed: '领取任务', handed_off: '完成人工交接', result: '回填发布结果', paused: '暂停任务',
+  created: '创建排期', claimed: 'Worker 领取任务', handed_off: '完成人工交接', result: '回填发布结果', paused: '暂停任务',
   rescheduled: '调整排期', verified: '核对结果', canceled: '取消任务', retried: '重试任务', corrected: '更正结果',
   late_receipt: '迟到的回执', reminder: '飞书投递记录', circuit_break: '触发验证熔断转交接',
 };
@@ -247,7 +249,7 @@ function TaskOperationForm({ mode, path, task, saved, action }: {
   </form>;
 }
 
-function TaskActions({ task, path, role, changed }: { task: TaskDetail; path: string; role: Role; changed: (notice: string) => void }) {
+function TaskActions({ task, path, role, executable, changed }: { task: TaskDetail; path: string; role: Role; executable: boolean; changed: (notice: string) => void }) {
   const [mode, setMode] = useState<TaskOperation>();
   const action = useAction();
   const panelId = useId();
@@ -258,8 +260,8 @@ function TaskActions({ task, path, role, changed }: { task: TaskDetail; path: st
     if (task.status === 'scheduled' || task.status === 'paused' || (task.status === 'handed_off' && role === 'owner')) actions.push('cancel');
     if (task.status === 'verified') actions.push('retry');
   }
-  if (canRecord(role) && (task.status === 'unknown' || task.status === 'failed')) actions.push('verify');
-  if ((canRecord(role) && task.status === 'failed') || (role === 'owner' && task.status === 'canceled')) actions.push('correct');
+  if (executable && (task.status === 'unknown' || task.status === 'failed')) actions.push('verify');
+  if ((executable && task.status === 'failed') || (role === 'owner' && task.status === 'canceled')) actions.push('correct');
   if (actions.length === 0) return null;
   const active = mode && actions.includes(mode) ? mode : undefined;
   function saved() {
@@ -295,9 +297,11 @@ function channelInfo(task: Pick<Task, 'executionChannel' | 'selectedMode' | 'isS
   return { label: '人工交接', tone: 'amber' as const };
 }
 
-function TaskDetails({ id, scope, role, onRecorded, people, trial, nextBrowserTaskId, onSelectTask }: {
+function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, onRecorded, people, trial, nextBrowserTaskId, onSelectTask }: {
   id: string; scope: string; role: Role; onRecorded: (title: string) => void; people: Map<string, string>; trial?: boolean;
   nextBrowserTaskId?: string; onSelectTask?: (id: string) => void;
+  userId: string; members: WorkspaceMember[];
+  onAssignmentChanged: (claimedId?: string) => void;
 }) {
   const path = scope + '/tasks/' + id;
   const detail = useResource<TaskDetail>(path, 5_000);
@@ -305,7 +309,7 @@ function TaskDetails({ id, scope, role, onRecorded, people, trial, nextBrowserTa
   const browserAction = useAction();
   const [browserResult, setBrowserResult] = useState<BrowserOpenResult | null>(null);
   const task = detail.data;
-  const recordable = canRecord(role);
+  const recordable = Boolean(task && canExecuteTask(task, userId, role));
   const isLocalBrowserHandoff = Boolean(task?.selectedMode === 'local_browser' && task?.status === 'handed_off' && !trial && recordable);
   const browserStatus = useResource<BrowserTaskStatus>(isLocalBrowserHandoff ? path + '/browser' : null, 2_500);
   // 只拦截后端认定为「仅 UID 历史账号」的 B 站人工任务；扫码 / Cookie 接入的 B 站账号可以正常交接与回填。
@@ -344,6 +348,13 @@ function TaskDetails({ id, scope, role, onRecorded, people, trial, nextBrowserTa
       </div>
     </div>
     <div className="detail-content">
+      <TaskAssignment key={task.assignmentVersion ?? 0} task={task} path={path} userId={userId} role={role} members={members}
+        changed={(action) => { detail.refresh(); onAssignmentChanged(action === 'claim' ? task.id : undefined); }} />
+      {canEdit(role) && task.assigneeId !== userId && !['published', 'canceled'].includes(task.status)
+        && <p className="muted small">你可以作为负责人／编辑代办此任务，回填和核对会记录代办信息。</p>}
+      {canRecord(role) && !recordable && !['published', 'canceled'].includes(task.status) && <p className="feedback" role="status">
+        {task.status === 'dispatching' ? '任务正在自动提交，等待平台结果后再处理接单。'
+          : '请先认领任务或接受指派，再打开浏览器、发布和回填。其他成员仍可查看任务进度。'}</p>}
       <Feedback error={detail.error || task.lastError || undefined} />
       {task.status === 'unknown' && <div className="feedback" role="status">
         <span>平台回执尚未确认（网络超时或回调延迟），请先核对目标平台是否已发出，再到下方「核对发布结果」更新状态；切勿盲目重试导致重复投稿。</span>
@@ -421,7 +432,7 @@ function TaskDetails({ id, scope, role, onRecorded, people, trial, nextBrowserTa
         detail.refresh();
         onRecorded(`「${task.variant.title}」的发布结果已保存。`);
       }} />}
-      <TaskActions key={task.status} task={task} path={path} role={role} changed={(notice) => {
+      <TaskActions key={task.status} task={task} path={path} role={role} executable={recordable} changed={(notice) => {
         detail.refresh();
         onRecorded(notice);
       }} />
@@ -442,7 +453,7 @@ function TaskDetails({ id, scope, role, onRecorded, people, trial, nextBrowserTa
         <h3><Send size={17} aria-hidden="true" />{trial ? '飞书提醒演练' : '飞书提醒'}</h3>
         <dl className="task-meta">
           {task.notificationDeliveries.map((delivery) => <div key={delivery.id}>
-            <dt>{delivery.kind === 'handoff_ready' ? '交接提醒' : trial ? '2 分钟未回填提醒' : '4 小时未回填提醒'}</dt>
+            <dt>{delivery.kind === 'assignment_changed' ? '任务分工提醒' : delivery.kind === 'handoff_ready' ? '交接提醒' : trial ? '2 分钟未回填提醒' : '4 小时未回填提醒'}</dt>
             <dd>{trial && delivery.status === 'sent' ? '已模拟投递' : deliveryLabels[delivery.status]} · {delivery.status === 'sent'
               ? formatTime(delivery.sentAt ?? delivery.scheduledAt)
               : delivery.status === 'pending'
@@ -461,11 +472,13 @@ function TaskDetails({ id, scope, role, onRecorded, people, trial, nextBrowserTa
             <span className={`timeline-dot ${eventDotTone(event)}`} />
             <div className="timeline-content">
               <div className="timeline-header">
-                <strong>{automated && event.kind === 'result' && event.toStatus ? taskLabel[event.toStatus]
+                <strong>{event.details?.assignmentAction ? ({ assign: '指派／改派任务', claim: '成员认领任务', accept: '接受任务', decline: '无法承接', request_transfer: '请求转交' }[event.details.assignmentAction])
+                  : automated && event.kind === 'result' && event.toStatus ? taskLabel[event.toStatus]
                   : eventLabels[event.kind] ?? (event.toStatus ? taskLabel[event.toStatus] : '任务更新')}</strong>
                 <time className="muted small">{formatTime(event.createdAt)}</time>
               </div>
               <div className="timeline-actor">{actorName(event.actorId)}</div>
+              {event.details?.assignment?.managerOverride && <p className="muted small">负责人／编辑代办</p>}
               {event.reason && <p className="timeline-reason">{event.reason}</p>}
               {event.details?.verification && <p className="muted small">核对依据 · {event.details.verification}</p>}
               {event.details?.previousScheduledAt && event.details.scheduledAt && <p className="timeline-shift">
@@ -483,9 +496,10 @@ function TaskDetails({ id, scope, role, onRecorded, people, trial, nextBrowserTa
   </section>;
 }
 
-export function Tasks({ scope, role, initialId, counts, refreshSummary, openManuscripts, trial }: {
+export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSummary, openManuscripts, trial }: {
   scope: string; role: Role; initialId: string; counts?: WorkbenchSummary['taskCounts']; trial?: boolean;
   refreshSummary: () => void; openManuscripts: () => void;
+  currentUserId: string;
 }) {
   const [status, setStatus] = useState<'' | TaskStatus>(initialId ? '' : roleView[role].taskStatus ?? '');
   const [selected, setSelected] = useState(initialId);
@@ -495,12 +509,14 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
   const [platformFilter, setPlatformFilter] = useState<string>('all');
   const [tableView, setTableView] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [assignmentFilter, setAssignmentFilter] = useState<'all' | 'mine' | 'unassigned'>('all');
   const cursor = pages.at(-1);
   const search = new URLSearchParams({ limit: '20' });
   if (status) search.set('status', status);
   if (cursor) search.set('cursor', cursor);
+  if (assignmentFilter !== 'all') search.set('assignment', assignmentFilter);
   const list = useResource<{ items: Task[]; nextCursor: string | null }>(scope + '/tasks?' + search, 5_000);
-  const members = useResource<{ user: { id: string; name: string } }[]>(scope + '/members');
+  const members = useResource<WorkspaceMember[]>(scope + '/members');
   const people = new Map(members.data?.map(({ user }) => [user.id, user.name]));
   const items = list.data?.items ?? [];
   const listUnavailable = Boolean(list.error && !list.data);
@@ -521,10 +537,11 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
   }, [items, keyword, platformFilter]);
 
   const pendingBrowserTasks = useMemo(() => {
-    return filteredItems.filter((task) => task.selectedMode === 'local_browser' && task.status === 'handed_off');
-  }, [filteredItems]);
+    return filteredItems.filter((task) => task.selectedMode === 'local_browser' && task.status === 'handed_off'
+      && canExecuteTask(task, currentUserId, role));
+  }, [filteredItems, currentUserId, role]);
 
-  const narrowing = Boolean(keyword.trim()) || platformFilter !== 'all';
+  const narrowing = Boolean(keyword.trim()) || platformFilter !== 'all' || assignmentFilter !== 'all';
   const active = (filteredItems.some(({ id }) => id === selected) || (!narrowing && selected === initialId) ? selected : '')
     || filteredItems[0]?.id || '';
   const nextBrowserTaskId = useMemo(() => {
@@ -536,7 +553,7 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
   function changePage(next: string[]) { setPages(next); setSelected(''); setRecordedTitle(''); }
   function chooseTask(id: string) { setSelected(id); setRecordedTitle(''); }
   const empty = <Empty icon={CalendarDays} title={narrowing ? '本页未找到符合条件的任务' : status ? '暂无该状态的任务' : '暂无发布任务'}>
-    {narrowing ? <button type="button" className="button" onClick={() => { setKeyword(''); setPlatformFilter('all'); }}>清除搜索和平台筛选</button>
+    {narrowing ? <button type="button" className="button" onClick={() => { setKeyword(''); setPlatformFilter('all'); setAssignmentFilter('all'); changePage([]); }}>清除筛选，查看全部任务</button>
       : status ? <button type="button" className="button" onClick={() => { setStatus(''); changePage([]); }}>查看全部任务</button>
         : !cursor && canEdit(role) && <button type="button" className="button primary" onClick={openManuscripts}>前往原稿与审核</button>}
   </Empty>;
@@ -553,9 +570,15 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
       }}><RefreshCw size={16} aria-hidden="true" className={refreshing ? 'is-spinning' : undefined} />
         {listUnavailable ? '重试加载' : '刷新任务'}</button>
     </PageHeader>
+    <div className="filters" role="group" aria-label="按执行人筛选">
+      {(['all', 'mine', 'unassigned'] as const).map((value) => <button type="button" key={value} aria-pressed={assignmentFilter === value}
+        className={assignmentFilter === value ? 'active' : undefined} onClick={() => { setAssignmentFilter(value); setStatus(''); changePage([]); }}>
+        {{ all: '全部任务', mine: '我的任务', unassigned: '未分配' }[value]}
+      </button>)}
+    </div>
     <div className="kpi-strip scroll-fade-x" role="group" aria-label="按任务状态筛选">
       {primaryFilters.map((filter) => {
-        const count = filter.value ? counts && (counts[filter.value] ?? 0) : total;
+        const count = assignmentFilter !== 'all' ? undefined : filter.value ? counts && (counts[filter.value] ?? 0) : total;
         const selectedTab = status === filter.value;
         return (
           <button
@@ -590,13 +613,14 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
           <option value="" disabled>更多状态…</option>
           {secondaryFilters.map((f) => (
             <option key={f.value} value={f.value}>
-              {f.label}{counts ? `（${counts[f.value] ?? 0}）` : ''}
+              {f.label}{assignmentFilter === 'all' && counts ? `（${counts[f.value] ?? 0}）` : ''}
             </option>
           ))}
         </select>
       </div>
     </div>
     <Feedback error={list.error} notice={recordedTitle || undefined} />
+    {members.error && <><Feedback error={members.error} /><button type="button" className="text-button" onClick={members.refresh}>重试加载成员</button></>}
     {!listUnavailable && !trial && canRecord(role) && pendingBrowserTasks.length > 0 && <div className="feedback" role="status">
       <span>本地浏览器待发送队列：本页有 {pendingBrowserTasks.length} 条任务可自动预填投稿内容并逐个切换处理。</span>
       {nextBrowserTaskId && active !== nextBrowserTaskId && <button type="button" className="button compact"
@@ -660,7 +684,7 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
         {list.loading ? <Loading /> : !filteredItems.length ? empty : tableView ? <div className="table-well"><div className="table-scroll scroll-fade-x" tabIndex={0}
           role="region" aria-label="可横向滚动的任务明细">
           <table className="task-table" aria-label="发布任务明细">
-            <thead><tr>{['任务', '平台', '执行通道', '账号', '计划时间', '状态', '异常'].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+            <thead><tr>{['任务', '平台', '执行通道', '账号', '执行人', '计划时间', '状态', '异常'].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
             <tbody>{filteredItems.map((task) => {
               const title = task.variant.title?.trim() || '未命名任务';
               const meta = channelInfo(task);
@@ -670,6 +694,7 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
               <td>{publishPlatformLabel(task.variant.platform, Boolean(task.variant.videoAssetId))}</td>
               <td><span className={`badge ${meta.tone}`}>{meta.label}</span></td>
               <td>{cleanAccountName(task.account.displayName)}</td>
+              <td>{assignmentSummary(task)}</td>
               <td>{formatTime(task.scheduledAt)}</td>
               <td><TaskBadge status={task.status} /></td>
               <td className="task-table-error">{task.lastError || '—'}</td>
@@ -682,7 +707,7 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
           return <button key={task.id} type="button" className={`list-item ${active === task.id ? 'selected' : ''}`}
           aria-pressed={active === task.id} onClick={() => chooseTask(task.id)}>
           <span className="list-icon"><CalendarDays size={17} aria-hidden="true" /></span>
-          <span className="list-copy"><strong title={title}>{title}</strong><small>{formatPlatformAccount(publishPlatformLabel(task.variant.platform, Boolean(task.variant.videoAssetId)), task.account.displayName)} · {meta.label} · {formatTime(task.scheduledAt)}</small></span>
+          <span className="list-copy"><strong title={title}>{title}</strong><small>{formatPlatformAccount(publishPlatformLabel(task.variant.platform, Boolean(task.variant.videoAssetId)), task.account.displayName)} · {meta.label} · {formatTime(task.scheduledAt)}</small><small>{assignmentSummary(task)}</small></span>
           <TaskBadge status={task.status} /><ChevronRight className="row-chevron" size={14} aria-hidden="true" />
         </button>;
         })}</div>}
@@ -693,7 +718,11 @@ export function Tasks({ scope, role, initialId, counts, refreshSummary, openManu
             onClick={() => { if (list.data?.nextCursor) changePage([...pages, list.data.nextCursor]); }}><ArrowRight size={17} aria-hidden="true" /></button>
         </div>}
       </section>
-      {active ? <TaskDetails key={active} id={active} scope={scope} role={role} people={people} trial={trial}
+      {active ? <TaskDetails key={active} id={active} scope={scope} role={role} userId={currentUserId} members={members.data ?? []} people={people} trial={trial}
+        onAssignmentChanged={(claimedId) => {
+          if (claimedId && assignmentFilter === 'unassigned') { setAssignmentFilter('mine'); setSelected(claimedId); }
+          list.refresh(); refreshSummary();
+        }}
         nextBrowserTaskId={nextBrowserTaskId} onSelectTask={chooseTask} onRecorded={(title) => {
         if (status === 'handed_off') setSelected((current) => current === active ? (nextBrowserTaskId ?? '') : current);
         setRecordedTitle(title);

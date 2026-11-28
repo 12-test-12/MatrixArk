@@ -1,0 +1,71 @@
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1/matrixark_assignment_test';
+const { requireTaskExecutor, assignmentAudit } = await import('../dist/tasks/domain/task-assignment.js');
+const { NotificationsService } = await import('../dist/notifications/notifications.service.js');
+const { taskAssignmentSchema } = await import('@matrixark/shared');
+
+test('只有已接单执行人或管理角色可回填，指派不会授予只读成员执行权限', () => {
+  const task = { assigneeId: 'alice', assignmentVersion: 3 };
+  assert.doesNotThrow(() => requireTaskExecutor(task, 'alice', 'operator'));
+  assert.throws(() => requireTaskExecutor(task, 'bob', 'operator'), /先接单/);
+  assert.throws(() => requireTaskExecutor({ assigneeId: null }, 'alice', 'operator'), /先接单/);
+  assert.throws(() => requireTaskExecutor(task, 'alice', 'viewer'), /没有任务执行权限/);
+  assert.throws(() => requireTaskExecutor(task, 'alice', 'reviewer'), /没有任务执行权限/);
+  for (const role of ['owner', 'editor']) assert.doesNotThrow(() => requireTaskExecutor(task, 'manager', role));
+  assert.equal(assignmentAudit(task, 'manager').managerOverride, true);
+  assert.equal(assignmentAudit(task, 'alice').managerOverride, false);
+});
+
+test('分工写入必须带版本，拒绝和转交必须有原因', () => {
+  for (const input of [{ action: 'accept' }, { action: 'claim', version: -1 }, { action: 'decline', version: 1, reason: '' },
+    { action: 'request_transfer', version: 1 }, { action: 'assign', assigneeId: 'outside', version: 1, reason: '协调' }]) {
+    assert.equal(taskAssignmentSchema.safeParse(input).success, false);
+  }
+  assert.equal(taskAssignmentSchema.safeParse({ action: 'assign', assigneeId: randomUUID(), version: 1, reason: '请协助' }).success, true);
+});
+
+test('分工提醒按版本失效，已接单或任务结束后不会继续催接单', () => {
+  const service = new NotificationsService({});
+  const task = { status: 'scheduled', assignmentVersion: 3, assignmentStatus: 'pending' };
+  const delivery = { kind: 'assignment_changed', dedupeKey: 'assignment:3:now' };
+  assert.equal(service.isStillWaiting(delivery, task), true);
+  assert.equal(service.isStillWaiting({ ...delivery, dedupeKey: 'assignment:2:now' }, task), false);
+  const reminder = { ...delivery, dedupeKey: 'assignment:3:reminder' };
+  assert.equal(service.isStillWaiting(reminder, task), true);
+  assert.equal(service.isStillWaiting(reminder, { ...task, assignmentStatus: 'accepted' }), false);
+  for (const status of ['published', 'canceled']) assert.equal(service.isStillWaiting(delivery, { ...task, status }), false);
+});
+
+test('待接单和待改派产生半小时提醒，已接单仅通知一次', async () => {
+  const batches = [];
+  const tx = { notificationDelivery: { createMany: async (input) => batches.push(input) } };
+  const service = new NotificationsService({});
+  const at = new Date();
+  const task = { id: 'task', workspaceId: 'ws', assignmentVersion: 2, assignmentStatus: 'pending' };
+  await service.enqueueAssignment(tx, task, at);
+  assert.equal(batches[0].data.length, 2);
+  assert.equal(batches[0].data[1].scheduledAt - at, 30 * 60_000);
+  assert.equal(batches[0].data[1].dedupeKey, 'assignment:2:reminder');
+  await service.enqueueAssignment(tx, { ...task, assignmentStatus: 'accepted' }, at);
+  assert.equal(batches[1].data.length, 1);
+});
+
+test('提醒分别列出创建人、实际执行人、待接单人和拒绝转交原因，不把账号负责人当执行人', async () => {
+  const now = new Date();
+  const task = { status: 'handed_off', assignmentVersion: 3, assignmentStatus: 'pending', assignmentNote: '原执行人排期冲突',
+    assignee: { name: 'Alice' }, proposedAssignee: { name: 'Bob' }, createdBy: { name: 'Creator', email: 'creator@example.test' },
+    variant: { title: '协作测试' }, account: { displayName: '发布账号', platform: 'bilibili', operator: 'Account owner' } };
+  const delivery = { id: 'delivery', workspaceId: 'ws', taskId: 'task', kind: 'assignment_changed',
+    dedupeKey: 'assignment:3:now', status: 'pending', nextAttemptAt: now, scheduledAt: now,
+    task, workspace: { name: 'Workspace', trialOwnerId: null, notificationSetting: { enabled: true } } };
+  const tx = { $queryRaw: async () => [{ now }], notificationDelivery: {
+    findUnique: async () => delivery, update: async () => ({ ...delivery, status: 'sending' }),
+  } };
+  const service = new NotificationsService({ $transaction: async (run) => run(tx) });
+  const result = await service.claim(delivery);
+  for (const text of ['任务创建人：Creator', '发布账号负责人：Account owner', '当前执行人：Alice', '待接单人：Bob',
+    '原执行人排期冲突', '新执行人接单前，原执行人继续负责']) assert.ok(result.text.includes(text), text);
+});

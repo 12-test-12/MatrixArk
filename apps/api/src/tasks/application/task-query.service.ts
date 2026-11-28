@@ -7,10 +7,10 @@ import { presentTask, TaskFilters, taskRelations } from '../domain/task-policy';
 export class TaskQueryService {
   constructor(private readonly prisma: PrismaService) { }
 
-  async list(workspaceId: string, { status, accountId, groupId, manuscriptId, cursor, limit, performance, platform, content, days }: TaskFilters) {
+  async list(workspaceId: string, { status, accountId, groupId, manuscriptId, cursor, limit, performance, platform, content, days, assignedUserId, unassigned }: TaskFilters) {
     const scope = JSON.stringify(performance
       ? [workspaceId, 'performance', accountId, groupId, platform, content, days]
-      : [workspaceId, status, accountId, manuscriptId]);
+      : [workspaceId, status, accountId, manuscriptId, ...(assignedUserId || unassigned ? [assignedUserId, unassigned] : [])]);
     let after: Prisma.PublishTaskWhereInput = {};
     if (cursor) {
       try {
@@ -37,7 +37,9 @@ export class TaskQueryService {
         } : { state: 'published' },
       },
       variant: { platform, videoAssetId: content === 'video' ? { not: null } : content === 'article' ? null : undefined },
-    } : { workspaceId, status, accountId, variant: manuscriptId ? { manuscriptId } : undefined };
+    } : { workspaceId, status, accountId, variant: manuscriptId ? { manuscriptId } : undefined,
+      ...(assignedUserId && { OR: [{ assigneeId: assignedUserId }, { proposedAssigneeId: assignedUserId }] }),
+      ...(unassigned && { assigneeId: null, proposedAssigneeId: null, AND: [{ status: { notIn: ['published', 'canceled'] } }] }) };
     const [rows, summary, accountSummary] = await Promise.all([this.prisma.publishTask.findMany({
       where: { ...where, ...after },
       include: {

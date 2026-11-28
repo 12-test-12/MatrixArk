@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   ForbiddenException,
+  ConflictException,
   Get,
   NotFoundException,
   Param,
@@ -155,6 +156,9 @@ export class WorkspacesController {
     const target = await this.prisma.membership.findFirst({ where: { id: memberId, workspaceId } });
     if (!target) throw new NotFoundException('成员不存在');
     if (target.role === 'owner') throw new ForbiddenException('不能修改负责人的角色');
+    if (!can(input.role, 'task:result') && await this.prisma.publishTask.findFirst({ where: {
+      workspaceId, status: { notIn: ['published', 'canceled'] }, OR: [{ assigneeId: target.userId }, { proposedAssigneeId: target.userId }],
+    }, select: { id: true } })) throw new ConflictException('该成员有未完成任务，请先完成转交再取消执行权限');
 
     const updated = await this.prisma.membership.update({
       where: { id: memberId },
@@ -180,6 +184,9 @@ export class WorkspacesController {
     if (!target) throw new NotFoundException('成员不存在');
     if (target.role === 'owner') throw new ForbiddenException('不能移除负责人');
     if (target.userId === user.id) throw new ForbiddenException('不能移除自己');
+    if (await this.prisma.publishTask.findFirst({ where: {
+      workspaceId, status: { notIn: ['published', 'canceled'] }, OR: [{ assigneeId: target.userId }, { proposedAssigneeId: target.userId }],
+    }, select: { id: true } })) throw new ConflictException('该成员有未完成任务，请先完成转交再移除成员');
     await this.prisma.membership.delete({ where: { id: memberId } });
     return { ok: true };
   }

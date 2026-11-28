@@ -10,6 +10,9 @@ import { transitionTask } from '../domain/task-transition';
 import { databaseTime, hasLateAcceptance, lockRow, lockRows } from '../infrastructure/task-locks';
 import { TaskPlatformService } from '../infrastructure/task-platform.service';
 import { TaskEvidenceService } from './task-evidence.service';
+import { TaskAssignmentService } from './task-assignment.service';
+import { NotificationsService } from '../../notifications/notifications.service';
+import { requireTaskExecutor, assignmentAudit } from '../domain/task-assignment';
 
 @Injectable()
 export class TaskCommandService {
@@ -17,6 +20,8 @@ export class TaskCommandService {
     private readonly prisma: PrismaService,
     private readonly evidence: TaskEvidenceService,
     private readonly platforms: TaskPlatformService,
+    private readonly assignments: TaskAssignmentService,
+    private readonly notifications: NotificationsService,
   ) { }
 
   async publishOptions(workspaceId: string, variantIds: string[]) {
@@ -41,6 +46,7 @@ export class TaskCommandService {
       if (sources.length !== variantIds.length || !(await lockRows(tx, 'manuscript', workspaceId, manuscriptIds))
         || !(await lockRows(tx, 'variant', workspaceId, variantIds))) throw new NotFoundException('版本不存在');
       if (!(await lockRows(tx, 'account', workspaceId, accountIds))) throw new NotFoundException('账号不存在');
+      if (input.assigneeId) await this.assignments.requireCandidate(tx, workspaceId, input.assigneeId);
       const variants = await tx.variant.findMany({ where: variantScope, include: publishableVariant });
       const accounts = await tx.channelAccount.findMany({ where: accountScope });
       const platforms = new Set(variants.map(({ platform }) => platform));
@@ -88,6 +94,8 @@ export class TaskCommandService {
             workspaceId, accountId: account.id, variantId: variant.id, scheduledAt: slotDate, createdById: userId,
             variantContentHash: variant.contentHash,
             selectedMode,
+            ...(input.assigneeId && { proposedAssigneeId: input.assigneeId, assignedById: userId, assignedAt: now,
+              assignmentStatus: 'pending', assignmentVersion: 1, assignmentNote: '创建任务时指定执行人' }),
             idempotencyKey: idempotencyKey({ accountId: account.id, variantId: variant.id, hash: variant.contentHash }),
             jitterSeconds,
           });
@@ -100,6 +108,7 @@ export class TaskCommandService {
         })
         : [];
       if (created.length) {
+        if (input.assigneeId) for (const task of created) await this.notifications.enqueueAssignment(tx, task, now);
         const jitterByKey = new Map(pending.map((row) => [row.idempotencyKey, row.jitterSeconds ?? 0]));
         await tx.taskEvent.createMany({
           data: created.map(({ id, scheduledAt, idempotencyKey: key }) => {
@@ -114,6 +123,8 @@ export class TaskCommandService {
                 reason: `风控错峰延迟 +${jitterSeconds} 秒执行`,
                 details: { jitterSeconds, scheduledAt: scheduledAt.toISOString() },
               } : {}),
+              ...(input.assigneeId ? { details: { proposedAssigneeId: input.assigneeId, assignmentStatus: 'pending',
+                ...(jitterSeconds > 0 ? { jitterSeconds, scheduledAt: scheduledAt.toISOString() } : {}) } } : {}),
             };
           }),
         });
@@ -230,13 +241,14 @@ export class TaskCommandService {
     }
   }
 
-  async verify(workspaceId: string, id: string, userId: string, input: z.infer<typeof verifyTaskSchema>) {
+  async verify(workspaceId: string, id: string, userId: string, input: z.infer<typeof verifyTaskSchema>, role: Role) {
     return this.prisma.$transaction(async (tx) => {
       if (!(await lockRow(tx, 'task', workspaceId, id))) throw new NotFoundException('任务不存在');
       const task = await tx.publishTask.findUniqueOrThrow({
         where: { id },
         include: { result: true, account: { select: { ...taskRelations.account.select, externalId: true, accessMethod: true } } },
       });
+      requireTaskExecutor(task, userId, role);
       if (task.status !== 'unknown' && !(task.status === 'failed' && input.outcome === 'not_received')) {
         throw new ConflictException('任务当前状态不能提交此项核对');
       }
@@ -247,7 +259,8 @@ export class TaskCommandService {
         await tx.taskEvent.create({
           data: {
             workspaceId, taskId: id, actorId: userId, kind: 'verified',
-            fromStatus: 'unknown', toStatus: 'unknown', reason: input.reason, details: { outcome: input.outcome }
+            fromStatus: 'unknown', toStatus: 'unknown', reason: input.reason,
+            details: { outcome: input.outcome, assignment: assignmentAudit(task, userId) }
           }
         });
         const { account: { externalId: _ext, accessMethod: _acc, ...account }, ...rest } = task;
@@ -271,7 +284,7 @@ export class TaskCommandService {
           kind: 'verified',
           reason: input.reason,
           details: {
-            outcome: input.outcome, attempt: task.attempts, previous: receiptSnapshot(task.result),
+            outcome: input.outcome, attempt: task.attempts, previous: receiptSnapshot(task.result), assignment: assignmentAudit(task, userId),
             ...('remoteId' in input && input.remoteId ? { remoteId: input.remoteId } : {})
           },
         },
@@ -325,6 +338,7 @@ export class TaskCommandService {
           account: { select: { ...taskRelations.account.select, externalId: true, accessMethod: true } },
         },
       });
+      requireTaskExecutor(task, userId, role);
       if (input.state === 'published' && isUnverifiedBilibiliAccount(task.account)) {
         throw new ConflictException(bilibiliAuthorizationRequired);
       }
@@ -366,8 +380,8 @@ export class TaskCommandService {
           kind: corrected ? 'corrected' : 'result',
           actorId: userId,
           reason: corrected ? input.reason : input.note,
-          details: corrected ? { previous, next: receiptSnapshot(result), reason: input.reason! }
-            : { ...receiptSnapshot(result), ...(task.result ? { previous } : {}) },
+          details: corrected ? { previous, next: receiptSnapshot(result), reason: input.reason!, assignment: assignmentAudit(task, userId) }
+            : { ...receiptSnapshot(result), ...(task.result ? { previous } : {}), assignment: assignmentAudit(task, userId) },
         },
       );
       await this.skipPendingReminders(tx, id, '任务已回填');

@@ -5,6 +5,7 @@ import { TaskMetricsService } from './application/task-metrics.service';
 import { TaskQueryService } from './application/task-query.service';
 import { TaskDispatchService } from './dispatch/task-dispatch.service';
 import { TaskReceiptService } from './dispatch/task-receipt.service';
+import { TaskAssignmentService } from './application/task-assignment.service';
 
 export type { WorkMetrics, WorkMetricsInput } from './domain/task-policy';
 
@@ -17,10 +18,15 @@ export class TasksService {
     private readonly metrics: TaskMetricsService,
     private readonly dispatcher: TaskDispatchService,
     private readonly receipts: TaskReceiptService,
+    private readonly assignments: TaskAssignmentService,
   ) { }
 
   schedule(...args: Parameters<TaskCommandService['schedule']>) {
     return this.commands.schedule(...args);
+  }
+
+  changeAssignment(...args: Parameters<TaskAssignmentService['change']>) {
+    return this.assignments.change(...args);
   }
 
   publishOptions(...args: Parameters<TaskCommandService['publishOptions']>) {

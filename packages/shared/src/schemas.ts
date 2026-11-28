@@ -74,6 +74,7 @@ export const scheduleTasksSchema = z.object({
   variantIds: z.array(z.string().uuid()).min(1, '至少选一个平台版本'),
   accountIds: z.array(z.string().uuid()).min(1, '至少选一个账号'),
   accountModes: z.record(z.string().uuid(), z.enum(PUBLISH_MODES)).optional(),
+  assigneeId: z.string().uuid().nullable().optional(),
   scheduledAt,
   jitter: scheduleJitterSchema.optional(),
 }).refine(({ accountIds, accountModes }) => !accountModes || (
@@ -92,6 +93,14 @@ export const recordResultSchema = z.object({
 );
 
 export const adjustTaskScheduleSchema = z.object({ scheduledAt }).strict();
+const assignmentVersion = z.number().int().min(0).max(2_147_483_646);
+export const taskAssignmentSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('assign'), assigneeId: z.string().uuid().nullable(), reason: taskReason, version: assignmentVersion }).strict(),
+  z.object({ action: z.literal('claim'), version: assignmentVersion }).strict(),
+  z.object({ action: z.literal('accept'), version: assignmentVersion }).strict(),
+  z.object({ action: z.literal('decline'), reason: taskReason, version: assignmentVersion }).strict(),
+  z.object({ action: z.literal('request_transfer'), reason: taskReason, version: assignmentVersion }).strict(),
+]);
 export const cancelTaskSchema = z.object({ reason: taskReason, verification: taskReason.optional() }).strict();
 export const verifyTaskSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('accepted'), reason: taskReason, remoteId: z.string().trim().min(1).max(200) }).strict(),

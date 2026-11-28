@@ -8,6 +8,9 @@ import { inspectSnapshot, variantSnapshot } from '../../content/content.service'
 export const bilibiliAuthorizationRequired = 'B 站账号尚未通过官方授权，请连接已授权账号后重新安排发布';
 
 export const taskRelations = {
+  assignee: { select: { id: true, name: true } },
+  proposedAssignee: { select: { id: true, name: true } },
+  assignedBy: { select: { id: true, name: true } },
   account: { select: { id: true, platform: true, displayName: true, operator: true, channelKind: true, accessMethod: true } },
   variant: { select: { id: true, manuscriptId: true, platform: true, version: true, title: true, videoAssetId: true } },
   result: true,
@@ -56,6 +59,8 @@ export function publishVariant(variant: PublishableVariant): PublishInput['varia
 }
 
 export type TaskFilters = {
+  assignedUserId?: string;
+  unassigned?: boolean;
   status?: TaskStatus;
   accountId?: string;
   groupId?: string;

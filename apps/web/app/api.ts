@@ -112,6 +112,11 @@ export type Result = {
   note: string | null; evidenceAssetId: string | null;
 };
 export type Task = {
+  assigneeId?: string | null; proposedAssigneeId?: string | null;
+  assignee?: { id: string; name: string } | null; proposedAssignee?: { id: string; name: string } | null;
+  assignedBy?: { id: string; name: string } | null; assignedAt?: string | null; acceptedAt?: string | null;
+  assignmentStatus?: 'unassigned' | 'pending' | 'accepted' | 'transfer_requested';
+  assignmentVersion?: number; assignmentNote?: string | null;
   id: string; status: TaskStatus; scheduledAt: string; handedOffAt: string | null; claimedAt: string | null; lastError: string | null;
   executionChannel: string | null; isSandbox: boolean | null;
   selectedMode?: PublishMode | null;
@@ -120,6 +125,7 @@ export type Task = {
   result: Result | null;
 };
 export type PublishMode = 'official_api' | 'local_browser' | 'manual_handoff' | 'sandbox';
+export type WorkspaceMember = { id: string; role: Role; user: { id: string; name: string; email: string } };
 export const publishModeLabel: Record<PublishMode, string> = {
   official_api: '官方 API', local_browser: '本地浏览器辅助', manual_handoff: '人工交接', sandbox: '沙箱模拟',
 };
@@ -128,12 +134,14 @@ export type PublishOption = { accountId: string; variantId: string; recommended:
   modes: { mode: PublishMode; available: boolean; reason: string | null }[] };
 export type TaskDetail = Task & {
   notificationDeliveries?: {
-    id: string; kind: 'handoff_ready' | 'overdue_reminder'; status: 'pending' | 'sending' | 'sent' | 'failed' | 'skipped';
+    id: string; kind: 'handoff_ready' | 'overdue_reminder' | 'assignment_changed'; status: 'pending' | 'sending' | 'sent' | 'failed' | 'skipped';
     attempts: number; scheduledAt: string; sentAt: string | null; lastError: string | null;
   }[];
   events: { id: string; kind: string; toStatus: TaskStatus | null; actorId: string | null;
     createdAt: string; reason: string | null;
     details?: {
+      assignmentAction?: 'assign' | 'claim' | 'accept' | 'decline' | 'request_transfer';
+      assignment?: { managerOverride?: boolean };
       outcome?: string; verification?: string; previousScheduledAt?: string; scheduledAt?: string;
       remoteId?: string | null;
       previous?: { evidenceAssetId?: string | null; remoteUrl?: string | null };
