@@ -415,6 +415,9 @@ describe('Bilibili QR onboarding state machine & regression suite', () => {
 
       // Secrets must be cleared on terminal state
       const ticketRow = prisma._tickets.get(started.id);
+      // 持久化状态必须与返回值一致：后续轮询读的是库里这一行，不能只让返回值正确。
+      assert.equal(ticketRow.state, 'CONNECTED');
+      assert.equal(ticketRow.accountId, connected.accountId);
       assert.equal(ticketRow.qrcodeKeyCiphertext, null);
       assert.equal(ticketRow.tempCookieCiphertext, null);
       assert.equal(prisma._accounts.size, 1);
@@ -472,6 +475,7 @@ describe('Bilibili QR onboarding state machine & regression suite', () => {
       const t1 = await service.startBilibiliWebQr('ws-1', 'user-1');
       const canceled = await service.cancelBilibiliWebQr('ws-1', 'user-1', t1.id);
       assert.equal(canceled.state, 'CANCELED');
+      assert.equal(prisma._tickets.get(t1.id).state, 'CANCELED');
       assert.equal(prisma._tickets.get(t1.id).qrcodeKeyCiphertext, null);
 
       const t2 = await service.startBilibiliWebQr('ws-1', 'user-1');

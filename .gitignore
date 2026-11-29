@@ -14,3 +14,12 @@ coverage/
 *.tsbuildinfo
 .vitest/
 .impeccable/
+
+# 本地设计稿与随手截图，不纳入版本库
+MatrixArk-九页面*/
+MatrixArk-%E4%B9%9D%E9%A1%B5*/
+/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-*.png
+
+# 本地验证脚本与快照
+.scratch/
+apps/web/.scratch/
