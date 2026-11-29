@@ -108,7 +108,7 @@ export class TaskCommandService {
         })
         : [];
       if (created.length) {
-        if (input.assigneeId) for (const task of created) await this.notifications.enqueueAssignment(tx, task, now);
+        if (input.assigneeId) await this.notifications.enqueueAssignment(tx, created, now);
         const jitterByKey = new Map(pending.map((row) => [row.idempotencyKey, row.jitterSeconds ?? 0]));
         await tx.taskEvent.createMany({
           data: created.map(({ id, scheduledAt, idempotencyKey: key }) => {

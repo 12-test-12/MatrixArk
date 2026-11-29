@@ -2332,6 +2332,19 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     const mine = (actor) => call(prefix + '/tasks?assignment=mine', { cookie: actor });
     assert.ok((await mine(aliceCookie)).data.items.some((item) => item.id === first.id));
     assert.ok(!(await mine(bobCookie)).data.items.some((item) => item.id === first.id));
+    const pagingA = await newAccount('翻页账号 A'), pagingB = await newAccount('翻页账号 B');
+    const { data: { items: [paged] } } = await send('/tasks', { ...payload, accountIds: [pagingA.id],
+      accountModes: { [pagingA.id]: 'manual_handoff' }, assigneeId: alice.user.id });
+    await send('/tasks', { ...payload, accountIds: [pagingB.id], accountModes: { [pagingB.id]: 'manual_handoff' }, assigneeId: bob.user.id });
+    const mineA = await prisma.publishTask.findMany({ where: { workspaceId: ws,
+      OR: [{ assigneeId: alice.user.id }, { proposedAssigneeId: alice.user.id }] },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    assert.deepEqual(mineA.map((task) => task.id).sort(), [first.id, paged.id].sort());
+    const firstPage = await call(prefix + '/tasks?assignment=mine&limit=1', { cookie: aliceCookie });
+    assert.deepEqual(firstPage.data.items.map((item) => item.id), [mineA[0].id]);
+    const secondPage = await call(prefix + '/tasks?assignment=mine&limit=1&cursor=' + firstPage.data.nextCursor, { cookie: aliceCookie });
+    assert.deepEqual(secondPage.data.items.map((item) => item.id), [mineA[1].id], '第二页仍要按执行人筛选，游标不能覆盖筛选条件');
+    await send(`/tasks/${paged.id}/cancel`, { reason: '翻页断言完成，清理未完成任务' }, 200);
     const { TaskClaimService } = await import('../dist/tasks/dispatch/task-claim.service.js');
     const handoff = async (task) => {
       await prisma.publishTask.update({ where: { id: task.id }, data: { scheduledAt: new Date(0) } });
@@ -2364,7 +2377,7 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     const notifications = api.get(NotificationsService), enqueue = notifications.enqueueAssignment;
     notifications.enqueueAssignment = async () => { throw new Error('Fixture notification persistence failure'); };
     try {
-      await assert.rejects(() => api.get(TaskAssignmentService).change(ws, pool.id, manager.user.id, 'owner', {
+      await assert.rejects(() => api.get(TaskAssignmentService).change(ws, pool.id, manager.user.id, {
         action: 'assign', assigneeId: bob.user.id, reason: '验证事务回滚', version: 0,
       }), /Fixture notification persistence failure/);
     } finally { notifications.enqueueAssignment = enqueue; }

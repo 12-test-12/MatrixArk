@@ -103,7 +103,7 @@ export class TasksController {
   changeAssignment(@CurrentRole() role: Role, @CurrentUser() user: SessionUser, @Param('workspaceId') workspaceId: string,
     @Param('id') id: string, @Body() body: unknown) {
     assertCan(role, 'task:result');
-    return this.tasks.changeAssignment(workspaceId, id, user.id, role, parse(taskAssignmentSchema, body));
+    return this.tasks.changeAssignment(workspaceId, id, user.id, parse(taskAssignmentSchema, body));
   }
 
   @Post(':id/cancel')

@@ -21,14 +21,14 @@ export class TaskAssignmentService {
     return member.role;
   }
 
-  async change(workspaceId: string, id: string, userId: string, role: Role, input: z.infer<typeof taskAssignmentSchema>) {
+  async change(workspaceId: string, id: string, userId: string, input: z.infer<typeof taskAssignmentSchema>) {
     return this.prisma.$transaction(async (tx) => {
       if (!await lockRow(tx, 'task', workspaceId, id)) throw new NotFoundException('任务不存在');
       const task = await tx.publishTask.findUniqueOrThrow({ where: { id } });
       if (task.assignmentVersion !== input.version) throw new ConflictException('任务分工已变化，请刷新后处理');
       if (['published', 'canceled'].includes(task.status)) throw new ConflictException('已结束的任务不再接单或改派');
       if (task.status === 'dispatching') throw new ConflictException('任务正在提交，请等待平台结果后调整分工');
-      role = await this.requireCandidate(tx, workspaceId, userId);
+      const role = await this.requireCandidate(tx, workspaceId, userId);
       const now = await databaseTime(tx);
       let data: Prisma.PublishTaskUncheckedUpdateInput;
       let reason: string;
@@ -73,7 +73,7 @@ export class TaskAssignmentService {
         details: { assignmentAction: input.action, previous: { assigneeId: task.assigneeId, proposedAssigneeId: task.proposedAssigneeId,
           assignmentStatus: task.assignmentStatus }, next: { assigneeId: updated.assigneeId, proposedAssigneeId: updated.proposedAssigneeId,
           assignmentStatus: updated.assignmentStatus }, assignmentVersion: updated.assignmentVersion } } });
-      await this.notifications.enqueueAssignment(tx, updated, now);
+      await this.notifications.enqueueAssignment(tx, [updated], now);
       return presentTask(updated);
     });
   }

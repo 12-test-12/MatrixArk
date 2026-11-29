@@ -154,12 +154,14 @@ export class NotificationsService {
   }
 
   async enqueueAssignment(tx: Prisma.TransactionClient,
-    task: Pick<PublishTask, 'id' | 'workspaceId' | 'assignmentVersion' | 'assignmentStatus'>, at: Date) {
-    const rounds = task.assignmentStatus === 'accepted' ? ['now'] : ['now', 'reminder'];
-    await tx.notificationDelivery.createMany({ data: rounds.map((round) => {
-      const scheduledAt = round === 'now' ? at : new Date(at.getTime() + 30 * minute);
-      return { workspaceId: task.workspaceId, taskId: task.id, kind: 'assignment_changed' as const,
-        dedupeKey: `assignment:${task.assignmentVersion}:${round}`, scheduledAt, nextAttemptAt: scheduledAt };
+    tasks: Pick<PublishTask, 'id' | 'workspaceId' | 'assignmentVersion' | 'assignmentStatus'>[], at: Date) {
+    await tx.notificationDelivery.createMany({ data: tasks.flatMap((item) => {
+      const rounds = item.assignmentStatus === 'accepted' ? ['now'] : ['now', 'reminder'];
+      return rounds.map((round) => {
+        const scheduledAt = round === 'now' ? at : new Date(at.getTime() + 30 * minute);
+        return { workspaceId: item.workspaceId, taskId: item.id, kind: 'assignment_changed' as const,
+          dedupeKey: `assignment:${item.assignmentVersion}:${round}`, scheduledAt, nextAttemptAt: scheduledAt };
+      });
     }), skipDuplicates: true });
   }
 
@@ -272,12 +274,14 @@ export class NotificationsService {
         variant.title,
         `任务创建人：${createdBy.name}（账号：${createdBy.email}）`,
         `发布账号负责人：${account.operator?.trim() || '未填写'}`,
-        `当前执行人：${delivery.task.assignee?.name || '未落实'}`,
-        ...(delivery.task.proposedAssignee ? [`待接单人：${delivery.task.proposedAssignee.name}`] : []),
-        `承接状态：${waiting}`,
-        ...(delivery.task.assignmentNote ? [`分工说明：${delivery.task.assignmentNote}`] : []),
-        delivery.task.assignee && delivery.task.proposedAssignee ? '新执行人接单前，原执行人继续负责。' : '任务创建人负责跟进承接，工作室负责人或编辑可以重新指派。',
-        '请在工作台打开「发布任务」，在「我的任务」接单或说明无法承接原因；未分配任务可在「未分配」认领。',
+        ...(delivery.kind === 'assignment_changed' ? [
+          `当前执行人：${delivery.task.assignee?.name || '未落实'}`,
+          ...(delivery.task.proposedAssignee ? [`待接单人：${delivery.task.proposedAssignee.name}`] : []),
+          `承接状态：${waiting}`,
+          ...(delivery.task.assignmentNote ? [`分工说明：${delivery.task.assignmentNote}`] : []),
+          delivery.task.assignee && delivery.task.proposedAssignee ? '新执行人接单前，原执行人继续负责。' : '任务创建人负责跟进承接，工作室负责人或编辑可以重新指派。',
+          '请在工作台打开「发布任务」，在「我的任务」接单或说明无法承接原因；未分配任务可在「未分配」认领。',
+        ] : ['请在工作台打开「发布任务 → 待回填」查看并处理。']),
         ...(config.publicBaseUrl ? [config.publicBaseUrl] : [])].join('\n').replaceAll('<', '＜').replaceAll('>', '＞');
       return { delivery: claimed, setting, text };
     });

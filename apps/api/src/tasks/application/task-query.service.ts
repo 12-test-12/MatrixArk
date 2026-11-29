@@ -40,8 +40,11 @@ export class TaskQueryService {
     } : { workspaceId, status, accountId, variant: manuscriptId ? { manuscriptId } : undefined,
       ...(assignedUserId && { OR: [{ assigneeId: assignedUserId }, { proposedAssigneeId: assignedUserId }] }),
       ...(unassigned && { assigneeId: null, proposedAssigneeId: null, AND: [{ status: { notIn: ['published', 'canceled'] } }] }) };
+    // 游标条件必须并入 AND：直接展开到 where 会覆盖“我的任务”的顶层 OR，第二页起返回其他人的任务。
+    const whereWithCursor: Prisma.PublishTaskWhereInput = cursor ? { ...where,
+      AND: [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), after] } : where;
     const [rows, summary, accountSummary] = await Promise.all([this.prisma.publishTask.findMany({
-      where: { ...where, ...after },
+      where: whereWithCursor,
       include: {
         ...taskRelations,
         result: performance ? {
