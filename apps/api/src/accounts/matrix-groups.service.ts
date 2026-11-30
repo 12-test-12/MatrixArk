@@ -49,7 +49,8 @@ export class MatrixGroupsService {
       if (!account.groupId) continue;
       const entry = counts.get(account.groupId) ?? { total: 0, available: 0, risk: 0 };
       entry.total += 1;
-      if (resolveAccountCapabilities(account, now, trial).channel) entry.available += 1;
+      const capabilities = resolveAccountCapabilities(account, now, trial);
+      if (capabilities.channel || capabilities.availableForHandoff) entry.available += 1;
       if (account.riskStatus !== 'normal') entry.risk += 1;
       counts.set(account.groupId, entry);
     }

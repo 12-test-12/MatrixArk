@@ -74,6 +74,16 @@ test('官方专栏优先，视频官方投稿禁用；OAuth 失效仍可主动�
   }
 });
 
+test('密码账号虽未在线核验，仍可按人工交接排期（与账号页可用口径一致）', async () => {
+  const { service, tx } = setup();
+  const pwd = { ...account, channelKind: 'manual', accessMethod: 'password', externalId: 'bili-web-uid:123' };
+  const capabilities = resolveAccountCapabilities(pwd, now);
+  assert.equal(capabilities.identityVerified, false, '密码托管未完成在线核验');
+  assert.equal(capabilities.availableForHandoff, true, '账号页口径：密码账号可人工交接');
+  assert.equal(service.channelFor(pwd, now, false, 'manual_handoff'), 'manual', '排期口径与账号页一致');
+  assert.equal(await service.requireReady(tx, pwd, variant, now, false, 'manual_handoff'), 'manual');
+});
+
 test('浏览器推荐依赖本机已核验 Profile；OAuth openid 不能冒充 UID', async () => {
   const { service, tx, calls, setBrowser } = setup();
   const browser = { ...account, channelKind: 'manual', accessMethod: 'cookie', externalId: 'bili-web-uid:123' };

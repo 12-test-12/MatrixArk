@@ -89,8 +89,7 @@ export class TaskPlatformService {
     if (!mode) return capabilities.channel;
     if (mode === 'official_api') return capabilities.channel === 'official' ? 'official' : undefined;
     if (mode === 'sandbox') return capabilities.channel === 'sandbox' ? 'sandbox' : undefined;
-    if (!['manual_handoff', 'local_browser'].includes(mode) || !capabilities.availableForHandoff
-      || !capabilities.identityVerified || trial) return;
+    if (!['manual_handoff', 'local_browser'].includes(mode) || !capabilities.availableForHandoff || trial) return;
     if (mode === 'local_browser' && (account.platform !== 'bilibili' || account.channelKind !== 'manual'
       || !extractBilibiliUid(account.externalId))) return;
     return 'manual';
