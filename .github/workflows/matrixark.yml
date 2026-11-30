@@ -68,6 +68,8 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y postgresql-16
           fi
+      - name: 生成 Prisma Client 并构建 API
+        run: node apps/api/scripts/prisma.mjs generate && pnpm --filter '@matrixark/api...' build
       - run: bash infra/ci/check-database.sh
 
   api:

@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-pg_bin=${PG16_BIN:-/usr/lib/postgresql/16/bin}
+pg_bin=${PG_BIN:-${PG16_BIN:-/usr/lib/postgresql/16/bin}}
+pg_major=${PG_MAJOR:-16}
+if [[ ! "$pg_major" =~ ^[1-9][0-9]*$ ]]; then
+  echo 'PG_MAJOR must be a PostgreSQL major version number' >&2
+  exit 1
+fi
+pg_version=$("$pg_bin/postgres" --version)
+if [[ "$pg_version" != *" $pg_major."* ]]; then
+  echo "PG_MAJOR=$pg_major does not match $pg_version" >&2
+  exit 1
+fi
+printf '%s\n' "$pg_version"
 cluster=$(mktemp -d "${RUNNER_TEMP:-/tmp}/matrixark-db.XXXXXX")
 server_log="$cluster/server.log"
 export PGHOST=127.0.0.1 PGPORT=55432 PGUSER=matrixark_ci
@@ -54,10 +65,12 @@ node apps/api/scripts/prisma.mjs migrate deploy
 
 for test_db in matrixark_test matrixark_upgrade_test; do
   "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "$test_db" -f apps/api/prisma/app-privileges.sql
-  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "$test_db" <<'SQL'
+  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -v expected_pg_major="$pg_major" -d "$test_db" <<'SQL'
+SELECT set_config('matrixark.expected_pg_major', :'expected_pg_major', false);
 DO $$
 BEGIN
-  ASSERT current_setting('server_version_num')::int / 10000 = 16, 'Use PostgreSQL 16 for migration checks';
+  ASSERT current_setting('server_version_num')::int / 10000 = current_setting('matrixark.expected_pg_major')::int,
+    'PostgreSQL major version differs from PG_MAJOR (CI defaults to 16)';
   ASSERT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
     AND table_name = 'OAuthState' AND column_name = 'pendingGrantCiphertext'), 'Missing pending OAuth grant storage';
     ASSERT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
@@ -103,7 +116,6 @@ END $$;
 SQL
 done
 
-pnpm db:generate
-pnpm --filter '@matrixark/api...' build
+# CI builds the API first; local checks can reuse matching generated clients without replacing an in-use Windows DLL.
 STORAGE_LOCAL_DIR="$cluster/storage" PUBLIC_BASE_URL=http://127.0.0.1 SANDBOX_CHANNEL=false STORAGE_DRIVER=local \
   node --test --test-concurrency=1 apps/api/test/platform-policies.test.mjs apps/api/test/variant-snapshot.test.mjs apps/api/test/manual-handoff.test.mjs
