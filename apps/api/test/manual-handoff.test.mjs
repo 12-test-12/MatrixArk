@@ -2212,6 +2212,11 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     const options = (await call(endpoint, { cookie: modesCookie })).data.items.find((item) => item.accountId === official.id);
     assert.equal(options.recommended, 'manual_handoff');
     assert.equal(options.modes.find((item) => item.mode === 'official_api').available, false);
+    const accountView = (await call(modeScope + '/accounts', { cookie: modesCookie })).data.find((item) => item.id === official.id);
+    assert.equal(accountView.availableForHandoff, options.modes.find((item) => item.mode === 'manual_handoff').available);
+    assert.equal(accountView.availableForOfficial, false);
+    assert.equal(accountView.identityVerified, true);
+    assert.equal(accountView.capabilityReason, null);
     const payload = { variantIds: [approved.id], accountIds: [official.id], scheduledAt: new Date(Date.now() - 1000).toISOString(),
       accountModes: { [official.id]: 'manual_handoff' } };
     const { data: { items: [manual] } } = await send('/tasks', payload);
@@ -2288,11 +2293,15 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     const { data: alice, cookie: aliceCookie } = await register('assignment-alice');
     const { data: bob, cookie: bobCookie } = await register('assignment-bob');
     const { data: viewer, cookie: viewerCookie } = await register('assignment-viewer');
+    const { data: editor, cookie: editorCookie } = await register('assignment-editor');
+    const { data: reviewer, cookie: reviewerCookie } = await register('assignment-reviewer');
     const ws = manager.workspaces[0].id, prefix = `/workspaces/${ws}`;
     const send = (path, body, status = 201, actor = managerCookie) => call(prefix + path, { cookie: actor, method: 'POST', body, status });
     const memberA = await prisma.membership.create({ data: { workspaceId: ws, userId: alice.user.id, role: 'operator' } });
     await prisma.membership.create({ data: { workspaceId: ws, userId: bob.user.id, role: 'operator' } });
     await prisma.membership.create({ data: { workspaceId: ws, userId: viewer.user.id, role: 'viewer' } });
+    await prisma.membership.create({ data: { workspaceId: ws, userId: editor.user.id, role: 'editor' } });
+    await prisma.membership.create({ data: { workspaceId: ws, userId: reviewer.user.id, role: 'reviewer' } });
     const { data: draft } = await send('/manuscripts', { title: '协作发布测试', body: '协作发布正文'.repeat(40), tags: [] });
     await send(`/manuscripts/${draft.id}/assets`, file(sourcePng));
     const { data: [version] } = await send(`/manuscripts/${draft.id}/generate`, { platforms: ['xiaohongshu'] });
@@ -2308,9 +2317,13 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     const { data: { items: [first] } } = await send('/tasks', payload);
     const path = `/tasks/${first.id}`, assignment = path + '/assignment';
     const get = async () => (await call(prefix + path, { cookie: managerCookie })).data;
+    const readMaterials = async (actor, status = 200) => {
+      for (const endpoint of ['handoff', 'browser']) await call(prefix + path + '/' + endpoint, { cookie: actor, status });
+    };
     assert.equal((await get()).assignmentStatus, 'pending');
     assert.equal((await get()).proposedAssignee.id, alice.user.id);
     assert.equal((await get()).assignee, null);
+    await readMaterials(aliceCookie, 403);
     assert.equal(await prisma.notificationDelivery.count({ where: { taskId: first.id, kind: 'assignment_changed' } }), 2);
     await send('/tasks', { ...payload, assigneeId: bob.user.id }, 200);
     assert.equal((await get()).proposedAssignee.id, alice.user.id, '排期重放不能偷偷改派');
@@ -2351,23 +2364,40 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
       return api.get(TaskClaimService).claim({ ...task, workspaceId: ws, variant: { manuscriptId: draft.id } });
     };
     assert.equal(await handoff(first), true);
+    await readMaterials(aliceCookie);
+    await readMaterials(managerCookie);
+    await readMaterials(editorCookie);
+    await readMaterials(bobCookie, 403);
+    await readMaterials(viewerCookie, 403);
+    await readMaterials(reviewerCookie, 403);
+    await readMaterials(otherCookie, 403);
     await send(assignment, { action: 'request_transfer', version: 4, reason: '排期冲突，需要其他成员接手' }, 200, aliceCookie);
     assert.equal((await get()).assigneeId, alice.user.id);
     assert.equal((await get()).status, 'handed_off');
     await send(assignment, { action: 'assign', version: 5, assigneeId: bob.user.id, reason: '请协助接手' }, 200);
     assert.equal((await get()).assigneeId, alice.user.id, '接单前原执行人继续负责');
+    await readMaterials(bobCookie, 403);
+    await readMaterials(aliceCookie);
     await send(assignment, { action: 'decline', version: 6, reason: '今天无法完成' }, 200, bobCookie);
     assert.equal((await get()).assigneeId, alice.user.id);
+    assert.match((await get()).assignmentNote, /候选人无法承接/);
     await send(assignment, { action: 'assign', version: 7, assigneeId: bob.user.id, reason: '时间已协调，请接手' }, 200);
     await send(assignment, { action: 'accept', version: 8 }, 200, bobCookie);
+    await readMaterials(aliceCookie, 403);
+    await readMaterials(bobCookie);
+    const { data: screenshot } = await send(path + '/evidence', file(sourcePng), 201, bobCookie);
     await send(path + '/result', { state: 'published', remoteUrl: 'https://example.test/alice' }, 403, aliceCookie);
-    await send(path + '/result', { state: 'published', remoteUrl: 'https://example.test/bob' }, 200, bobCookie);
+    await send(path + '/result', { state: 'published', remoteUrl: 'https://example.test/bob', evidenceAssetId: screenshot.assetId }, 200, bobCookie);
+    const sharedEvidence = await fetch(base + prefix + path + '/evidence', { headers: { cookie: viewerCookie } });
+    assert.equal(sharedEvidence.status, 200, '只读成员仍可查看团队共享的发布回执');
+    assert.deepEqual(Buffer.from(await sharedEvidence.arrayBuffer()), sourcePng);
     assert.equal((await get()).assignmentStatus, 'accepted');
     assert.equal((await get()).status, 'published');
     assert.equal((await get()).assigneeId, bob.user.id);
     assert.ok((await get()).events.some((event) => event.details?.assignmentAction === 'decline' && event.reason === '今天无法完成'));
     await send(assignment, { action: 'assign', version: 9, assigneeId: alice.user.id, reason: '结束后不能改派' }, 409);
     await call(prefix + `/members/${memberA.id}`, { cookie: managerCookie, method: 'DELETE' });
+    await readMaterials(aliceCookie, 403);
 
     const accountB = await newAccount('认领账号');
     const { data: { items: [pool] } } = await send('/tasks', { ...payload, accountIds: [accountB.id], assigneeId: null,
@@ -2486,12 +2516,18 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
         select: { id: true, leaseExpiresAt: true },
       });
       const initialExpiry = taskRow.leaseExpiresAt.getTime();
-      await new Promise((resolve) => setTimeout(resolve, 180));
-      const refreshedRow = await prisma.publishTask.findUniqueOrThrow({
-        where: { id: taskRow.id },
-        select: { leaseExpiresAt: true },
-      });
-      seenRenewedExpiry.set(taskRow.id, refreshedRow.leaseExpiresAt.getTime() > initialExpiry);
+      let renewed = false;
+      const deadline = Date.now() + 2_000;
+      // 等待真实续租落库，避免 CI/本机调度稍慢时固定 180ms 产生偶发失败。
+      while (!renewed && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const refreshedRow = await prisma.publishTask.findUniqueOrThrow({
+          where: { id: taskRow.id },
+          select: { leaseExpiresAt: true },
+        });
+        renewed = refreshedRow.leaseExpiresAt.getTime() > initialExpiry;
+      }
+      seenRenewedExpiry.set(taskRow.id, renewed);
       return {
         status: 'submitted',
         remoteId: String(9000 + seenRenewedExpiry.size),

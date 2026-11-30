@@ -112,3 +112,25 @@ test('人工交接提醒保留回填指引，不混入分工说明', async () =>
   assert.ok(result.text.includes('待回填'), '交接提醒仍要告诉成员去回填结果');
   assert.ok(!result.text.includes('承接状态'), '交接提醒不应显示分工信息');
 });
+
+test('候选人拒绝改派后的提醒不能归因于原执行人请求转交', async () => {
+  const now = new Date();
+  const task = { status: 'handed_off', assignmentVersion: 7, assignmentStatus: 'transfer_requested',
+    assignmentNote: '候选人无法承接：今天无法完成', assignee: { name: 'Alice' }, proposedAssignee: null,
+    createdBy: { name: 'Creator', email: 'creator@example.test' }, variant: { title: '拒绝改派' },
+    account: { displayName: '发布账号', platform: 'bilibili', operator: null } };
+  const delivery = { id: 'delivery', workspaceId: 'ws', taskId: 'task', kind: 'assignment_changed',
+    dedupeKey: 'assignment:7:now', status: 'pending', nextAttemptAt: now, scheduledAt: now,
+    task, workspace: { name: 'Workspace', trialOwnerId: null, notificationSetting: { enabled: true } } };
+  const tx = { $queryRaw: async () => [{ now }], notificationDelivery: {
+    findUnique: async () => delivery, update: async () => ({ ...delivery, status: 'sending' }),
+  } };
+  const service = new NotificationsService({ $transaction: async (run) => run(tx) });
+  const { text } = await service.claim(delivery);
+  assert.match(text, /当前执行人：Alice/);
+  assert.match(text, /待改派.*原执行人继续负责/);
+  assert.match(text, /候选人无法承接：今天无法完成/);
+  assert.doesNotMatch(text, /执行人请求转交/);
+  assert.equal(service.isStillWaiting({ ...delivery, dedupeKey: 'assignment:7:reminder' }, task), true,
+    '等待重新协调仍需提醒，不能把拒绝改派当成任务已经承接完成');
+});

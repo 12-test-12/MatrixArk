@@ -264,7 +264,7 @@ export class NotificationsService {
       });
       const { variant, account, createdBy } = delivery.task;
       const waiting = delivery.task.assignmentStatus === 'pending' ? '等待指定成员接单'
-        : delivery.task.assignmentStatus === 'transfer_requested' ? '执行人请求转交，请负责人改派'
+        : delivery.task.assignmentStatus === 'transfer_requested' ? '待改派，请负责人协调；原执行人继续负责'
           : delivery.task.assignee ? '已接单，等待处理' : '未分配，有执行权限的成员可认领';
       const headline = delivery.kind === 'assignment_changed'
         ? delivery.dedupeKey.endsWith(':reminder') ? '任务分工超过 30 分钟仍待处理' : '任务分工更新'

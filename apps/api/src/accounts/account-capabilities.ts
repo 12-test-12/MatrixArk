@@ -63,13 +63,17 @@ export function resolveAccountCapabilities(account: ChannelAccount, now: Date, t
   const channel = eligible ? policy.resolveChannel(account, now, trial) : undefined;
   const identityCheckedAt = trial || isUnverifiedBilibiliAccount(account) || account.accessMethod === 'password'
     ? null : account.authCheckedAt;
+  const identityVerified = !trial && account.channelKind !== 'sandbox' && Boolean(account.externalId && identityCheckedAt);
+  // OAuth 的可用性与已核验身份分开：官方通道失效后仍可主动选择人工交接。
+  const availableForHandoff = channel === 'manual' || (eligible && identityVerified
+    && (account.channelKind === 'manual' || (account.platform === 'bilibili' && account.channelKind === 'official')));
   return {
     channel,
     identityCheckedAt,
-    identityVerified: !trial && account.channelKind !== 'sandbox' && Boolean(account.externalId && identityCheckedAt),
-    availableForHandoff: channel === 'manual',
+    identityVerified,
+    availableForHandoff,
     availableForOfficial: channel === 'official' || channel === 'sandbox',
     availableForMetrics: channel === 'official' && policy.supportsMetrics,
-    capabilityReason: channel ? null : resolveCapabilityReason(account, now, trial),
+    capabilityReason: channel || availableForHandoff ? null : resolveCapabilityReason(account, now, trial),
   };
 }

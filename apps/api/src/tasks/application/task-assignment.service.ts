@@ -67,7 +67,8 @@ export class TaskAssignmentService {
         throw new ConflictException('请先关闭此任务的本地浏览器，再调整分工');
       }
       const updated = await tx.publishTask.update({ where: { id }, data: { ...data,
-        assignmentVersion: { increment: 1 }, assignmentNote: reason }, include: taskRelations });
+        assignmentVersion: { increment: 1 }, assignmentNote: input.action === 'decline' ? `候选人无法承接：${reason}`
+          : input.action === 'request_transfer' ? `执行人请求转交：${reason}` : reason }, include: taskRelations });
       await tx.taskEvent.create({ data: { workspaceId, taskId: id, actorId: userId, kind: 'note',
         fromStatus: task.status, toStatus: task.status, reason,
         details: { assignmentAction: input.action, previous: { assigneeId: task.assigneeId, proposedAssigneeId: task.proposedAssigneeId,

@@ -58,11 +58,13 @@ test('AccountStatusView 覆盖全部核心账号状态场景且不误判登录�
     hasCredentials: true,
     availableForOfficial: true,
     availableForMetrics: true,
+    availableForHandoff: true,
     envCheckedAt: '2026-11-27T11:00:00Z',
   }, false, undefined, now);
   assert.equal(officialOk.session.label, '已获得官方授权');
   assert.equal(officialOk.capability.label, '官方自动投稿');
   assert.ok(officialOk.capability.canExecute.includes('自动同步作品成效'));
+  assert.ok(officialOk.capability.canExecute.includes('人工交接'));
 
   // 4. 官方授权过期
   const officialExpired = buildAccountStatusView({
@@ -77,6 +79,17 @@ test('AccountStatusView 覆盖全部核心账号状态场景且不误判登录�
   assert.equal(officialExpired.session.label, '官方授权已过期');
   assert.equal(officialExpired.session.category, 'expired');
   assert.equal(officialExpired.capability.label, '当前无法排期');
+
+  const officialFallback = buildAccountStatusView({
+    ...baseAccount, channelKind: 'official', accessMethod: 'oauth', authStatus: 'revoked',
+    identityVerified: true, identityCheckedAt: '2026-11-27T10:00:00Z',
+    availableForHandoff: true,
+  }, false, undefined, now);
+  assert.equal(officialFallback.capability.label, '支持人工交接');
+  assert.match(officialFallback.capability.detail, /官方投稿不可用/);
+  assert.match(officialFallback.capability.missingConfig.join(' '), /恢复有效的官方授权/);
+  assert.doesNotMatch(officialFallback.capability.missingConfig.join(' '), /未接入.*OAuth/);
+  assert.match(officialFallback.summaryHint, /支持人工交接/);
 
   // 5. Cookie 存在但有效期未知、且尚未体检
   const cookieUnknownExpiry = buildAccountStatusView({

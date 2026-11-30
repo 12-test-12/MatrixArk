@@ -309,6 +309,7 @@ function buildCapabilityStatus(account: Account, archived: boolean): AccountStat
     const missingConfig: string[] = [];
     if (account.availableForMetrics) canExecute.push('自动同步作品成效');
     else missingConfig.push('当前通道不支持自动读取成效');
+    if (account.availableForHandoff) canExecute.push('人工交接');
     return {
       label: '官方自动投稿',
       shortLabel: '官方投稿',
@@ -324,16 +325,20 @@ function buildCapabilityStatus(account: Account, archived: boolean): AccountStat
     };
   }
   if (account.availableForHandoff) {
+    const official = account.channelKind === 'official';
     return {
       label: '支持人工交接',
       shortLabel: '人工交接',
       tone: 'sky',
       category: 'ok',
-      detail: '支持生成人工交接待办与内容包，但不具备官方自动投稿能力。',
+      detail: official
+        ? '当前官方投稿不可用，已核验身份仍可用于人工交接；恢复官方投稿需重新检查授权与应用配置。'
+        : '支持生成人工交接待办与内容包，但不具备官方自动投稿能力。',
       channelText: '人工交接通道（manual）',
       canExecute: ['生成发布交接待办', '人工回填作品链接与成效'],
       missingConfig: [
-        account.platform === 'bilibili'
+        official ? '需恢复有效的官方授权、所需权限和应用配置后才能自动投稿'
+          : account.platform === 'bilibili'
           ? '未接入 B 站开放平台 OAuth，不支持自动投稿与自动成效回读'
           : '小红书平台暂不支持官方自动投稿，仅走人工交接',
       ],

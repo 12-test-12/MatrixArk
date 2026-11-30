@@ -9,7 +9,7 @@ export function canExecuteTask(task: Task, userId: string, role: Role) {
 export function assignmentSummary(task: Task) {
   const current = task.assignee?.name;
   if (task.proposedAssignee) return `${current ? `执行人：${current} · ` : ''}待 ${task.proposedAssignee.name} 接单`;
-  if (task.assignmentStatus === 'transfer_requested') return `执行人：${current ?? '原执行人'} · 请求转交`;
+  if (task.assignmentStatus === 'transfer_requested') return `执行人：${current ?? '原执行人'} · 待改派，原执行人继续负责`;
   return current ? `执行人：${current}` : '执行人：未分配';
 }
 

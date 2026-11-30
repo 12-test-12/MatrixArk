@@ -12,6 +12,7 @@ process.env.SANDBOX_CHANNEL = 'false';
 const { AdapterRegistry } = await import('@matrixark/adapters');
 const { scheduleTasksSchema } = await import('@matrixark/shared');
 const { TaskPlatformService } = await import('../dist/tasks/infrastructure/task-platform.service.js');
+const { resolveAccountCapabilities } = await import('../dist/accounts/account-capabilities.js');
 const { config } = await import('../dist/config.js');
 const now = new Date();
 const account = { id: 'account', workspaceId: 'workspace', platform: 'bilibili', channelKind: 'official',
@@ -57,9 +58,20 @@ test('官方专栏优先，视频官方投稿禁用；OAuth 失效仍可主动�
   assert.equal(video.recommended, 'manual_handoff');
   assert.match(video.modes.find((item) => item.mode === 'official_api').reason, /未实现视频投稿/);
   const expired = { ...account, authStatus: 'revoked', authExpiresAt: now, credentialsCiphertext: null, credentialsKeyId: null };
+  const capabilities = resolveAccountCapabilities(expired, now);
+  assert.equal(capabilities.identityVerified, true);
+  assert.equal(capabilities.availableForOfficial, false);
+  assert.equal(capabilities.availableForHandoff, true, '账号基础能力与排期的人工兜底一致');
+  assert.equal(capabilities.capabilityReason, null);
   assert.equal(await service.requireReady(tx, expired, variant, now, false, 'manual_handoff'), 'manual');
   await assert.rejects(() => service.requireReady(tx, expired, variant, now, false, 'official_api'), /授权已失效/);
   assert.equal(expired.channelKind, 'official', '执行方式不能改写账号接入身份');
+  for (const patch of [{ archivedAt: now }, { authCheckedAt: null }, { externalId: null },
+    { rateLimitedUntil: new Date(now.getTime() + 10_000) }]) {
+    const unavailable = { ...expired, ...patch };
+    assert.equal(resolveAccountCapabilities(unavailable, now).availableForHandoff, false);
+    await assert.rejects(() => service.requireReady(tx, unavailable, variant, now, false, 'manual_handoff'));
+  }
 });
 
 test('浏览器推荐依赖本机已核验 Profile；OAuth openid 不能冒充 UID', async () => {

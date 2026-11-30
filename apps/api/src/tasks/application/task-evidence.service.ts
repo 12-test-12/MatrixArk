@@ -24,7 +24,7 @@ export class TaskEvidenceService {
     if (task.selectedMode !== 'local_browser' || task.status !== 'handed_off') {
       throw new ConflictException('仅待回填的浏览器辅助任务可以打开本地浏览器，请先核对原任务结果');
     }
-    const handoff = await this.handoff(workspaceId, id);
+    const handoff = await this.handoff(workspaceId, id, userId, role);
     if (!this.browser) throw new ConflictException('本地浏览器服务不可用');
     const variant = await this.prisma.variant.findUniqueOrThrow({
       where: { id: task.variantId },
@@ -59,9 +59,10 @@ export class TaskEvidenceService {
     return opened;
   }
 
-  async browserStatus(workspaceId: string, id: string) {
-    const task = await this.prisma.publishTask.findFirst({ where: { workspaceId, id }, select: { id: true } });
+  async browserStatus(workspaceId: string, id: string, userId: string, role: Role) {
+    const task = await this.prisma.publishTask.findFirst({ where: { workspaceId, id }, select: { assigneeId: true } });
     if (!task) throw new NotFoundException('任务不存在');
+    requireTaskExecutor(task, userId, role);
     if (!this.browser) {
       return { enabled: false, opened: false, activeForTask: false, sessionId: null, targetUrl: null, filled: [], manualSteps: [], capture: null };
     }
@@ -76,7 +77,7 @@ export class TaskEvidenceService {
     return this.browser.closeTaskBrowser(workspaceId, id);
   }
 
-  async handoff(workspaceId: string, id: string) {
+  async handoff(workspaceId: string, id: string, userId: string, role: Role) {
     const task = await this.prisma.publishTask.findFirst({
       where: { id, workspaceId },
       include: {
@@ -85,6 +86,7 @@ export class TaskEvidenceService {
       },
     });
     if (!task) throw new NotFoundException('任务不存在');
+    requireTaskExecutor(task, userId, role);
     const { variant } = task;
     if (task.status === 'handed_off' && isUnverifiedBilibiliAccount(task.account)) {
       throw new ConflictException(bilibiliAuthorizationRequired);

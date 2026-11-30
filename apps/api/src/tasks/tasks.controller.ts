@@ -139,15 +139,17 @@ export class TasksController {
   }
 
   @Get(':id/handoff')
-  handoff(@CurrentRole() role: Role, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
+  handoff(@CurrentRole() role: Role, @CurrentUser() user: SessionUser,
+    @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
     assertCan(role, 'task:result');
-    return this.tasks.handoff(workspaceId, id);
+    return this.tasks.handoff(workspaceId, id, user.id, role);
   }
 
   @Get(':id/browser')
-  browserStatus(@CurrentRole() role: Role, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
+  browserStatus(@CurrentRole() role: Role, @CurrentUser() user: SessionUser,
+    @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
     assertCan(role, 'task:result');
-    return this.tasks.browserStatus(workspaceId, id);
+    return this.tasks.browserStatus(workspaceId, id, user.id, role);
   }
 
   @Post(':id/browser')
