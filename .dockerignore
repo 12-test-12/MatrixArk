@@ -2,6 +2,8 @@
 .pnpm-store
 **/node_modules
 **/dist
+**/.next
+**/.scratch
 **/coverage
 **/.env
 **/.env.*
@@ -9,3 +11,5 @@
 **/*.tsbuildinfo
 storage
 local-data
+.impeccable
+MatrixArk-*/

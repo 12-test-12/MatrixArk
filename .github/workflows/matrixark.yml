@@ -87,6 +87,7 @@ jobs:
           node-version: '24'
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: pnpm db:generate && pnpm build && pnpm typecheck && pnpm test
+      - run: node --test infra/ci/deployment.test.mjs
       - run: node --test apps/api/test/task-assignment.test.mjs apps/api/test/publish-modes.test.mjs apps/api/test/bilibili-oauth.test.mjs apps/api/test/local-browser.test.mjs apps/api/test/bilibili-qr.test.mjs apps/api/test/platform-policies.test.mjs apps/api/test/worker-concurrency.test.mjs
 
   package:
@@ -103,11 +104,13 @@ jobs:
         shell: bash
         run: |
           image="matrixark-api:${GITHUB_SHA::12}"
+          web_image="matrixark-web:${GITHUB_SHA::12}"
           docker build -f infra/api.Dockerfile -t "$image" .
-          docker save "$image" | gzip -1 > matrixark-api.tar.gz
+          docker build -f infra/web.Dockerfile -t "$web_image" .
+          docker save "$image" "$web_image" | gzip -1 > matrixark-images.tar.gz
       - uses: actions/upload-artifact@v7
         with:
-          name: matrixark-api-${{ github.sha }}
-          path: matrixark-api.tar.gz
+          name: matrixark-images-${{ github.sha }}
+          path: matrixark-images.tar.gz
           compression-level: 0
           if-no-files-found: error

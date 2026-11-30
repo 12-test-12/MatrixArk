@@ -2,6 +2,9 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import { unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
@@ -2440,6 +2443,7 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     const { TaskDispatchService } = await import('../dist/tasks/dispatch/task-dispatch.service.js');
     const { WorkerHeartbeatService } = await import('../dist/worker/worker-heartbeat.service.js');
     const { WorkerRunnerService } = await import('../dist/worker/worker-runner.service.js');
+    const { isWorkerHealthy } = await import('../dist/worker/worker-health.js');
 
     const isolatedWorker = await NestFactory.createApplicationContext(WorkerModule, { logger: ['error'], abortOnError: false });
     workerTest.after(() => isolatedWorker.close());
@@ -2641,6 +2645,25 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
       } });
     }
     await heartbeats.beat('running');
+    assert.equal(await isWorkerHealthy(prisma, heartbeats.workerId), true);
+    const identityFile = join(process.env.STORAGE_LOCAL_DIR, 'worker-healthcheck-fixture.id');
+    await writeFile(identityFile, heartbeats.workerId);
+    workerTest.after(() => unlink(identityFile));
+    const probe = () => spawnSync(process.execPath, ['apps/api/dist/worker/worker-health.js'], {
+      env: { ...process.env, WORKER_HEALTH_FILE: identityFile }, encoding: 'utf8', timeout: 10_000, windowsHide: true,
+    });
+    assert.equal(probe().status, 0, '容器健康命令必须能通过身份文件读取当前节点心跳');
+    assert.equal(await isWorkerHealthy(prisma, 'missing-' + randomUUID()), false,
+      '其他在线 Worker 不能使不存在的当前节点变为健康');
+    await heartbeats.beat('draining');
+    assert.equal(await isWorkerHealthy(prisma, heartbeats.workerId), false);
+    await heartbeats.beat('running');
+    await prisma.workerHeartbeat.update({ where: { workerId: heartbeats.workerId }, data: { expiresAt: new Date(0) } });
+    assert.equal(await isWorkerHealthy(prisma, heartbeats.workerId), false, '过期心跳不能通过容器健康检查');
+    const expiredProbe = probe();
+    assert.equal(expiredProbe.status, 1);
+    assert.match(expiredProbe.stderr, /Worker 心跳不可用/);
+    await heartbeats.beat('running');
     const healthRoot = await call('/health');
     assert.deepEqual(healthRoot.data, { ok: true });
     await call('/health/worker', { status: 404 });
@@ -2696,6 +2719,7 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     assert.ok(runnerSnapshot.warnings.some((w) => w.includes('尚未领取的任务')));
 
     await heartbeats.beat('stopped', 0);
+    assert.equal(await isWorkerHealthy(prisma, heartbeats.workerId), false);
     const { data: afterStop } = await call(own + '/worker-health', { cookie });
     assert.equal(afterStop.workers.items[0].status, 'stopped');
   });

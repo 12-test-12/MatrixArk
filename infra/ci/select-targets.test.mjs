@@ -37,6 +37,10 @@ test('CI 根据改动路径选择检查，并保留手动选择', (t) => {
   }
   assert.deepEqual(select('docs/plan.md'), { database: 'false', api: 'false', package_image: 'false' });
   assert.deepEqual(select('apps/web/app/page.tsx'), { database: 'false', api: 'true', package_image: 'false' });
+  for (const file of ['docker-compose.yml', '.dockerignore', 'infra/api.Dockerfile', 'infra/web.Dockerfile',
+    'infra/compose.env.example', 'infra/ci/deployment.test.mjs']) {
+    assert.deepEqual(select(file), { database: 'false', api: 'true', package_image: 'false' });
+  }
   assert.deepEqual(select(null, 'workflow_dispatch', { RUN_DATABASE: 'true', PACKAGE_DOCKER: 'true' }), {
     database: 'true', api: 'false', package_image: 'true',
   });

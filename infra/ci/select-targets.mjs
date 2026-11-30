@@ -38,6 +38,8 @@ if (!manual) {
       path.startsWith('apps/api/src/') || path.startsWith('apps/web/') || path.startsWith('packages/') || [
         'apps/api/scripts/prisma.mjs', 'apps/api/prisma/schema.prisma', 'apps/api/tsconfig.json',
         'apps/api/tsconfig.build.json', 'apps/api/nest-cli.json', 'tsconfig.base.json', '.env.example',
+        'docker-compose.yml', '.dockerignore', 'infra/api.Dockerfile', 'infra/web.Dockerfile',
+        'infra/compose.env.example', 'infra/ci/deployment.test.mjs',
       ].includes(path),
     );
   } catch {

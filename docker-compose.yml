@@ -1,37 +1,100 @@
 name: matrixark
 
+x-api-image: &api-image
+  image: ${MATRIXARK_IMAGE:-matrixark-api:local}
+  build:
+    context: .
+    dockerfile: infra/api.Dockerfile
+
+x-runtime-environment: &runtime-environment
+  DATABASE_URL: ${MATRIXARK_DATABASE_URL:?Set MATRIXARK_DATABASE_URL}
+  API_HOST: 0.0.0.0
+  API_PORT: '4000'
+  API_ORIGIN: ${PUBLIC_BASE_URL:?Set the HTTPS PUBLIC_BASE_URL}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set the HTTPS PUBLIC_BASE_URL}
+  NODE_ENV: production
+  SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
+  STORAGE_DRIVER: local
+  STORAGE_LOCAL_DIR: /data/storage
+  SANDBOX_CHANNEL: 'false'
+  LOCAL_BROWSER_ENABLED: 'false'
+  BILIBILI_OFFICIAL_ENABLED: ${BILIBILI_OFFICIAL_ENABLED:-false}
+  BILIBILI_CLIENT_ID: ${BILIBILI_CLIENT_ID:-}
+  BILIBILI_CLIENT_SECRET: ${BILIBILI_CLIENT_SECRET:-}
+  BILIBILI_CREDENTIALS_KEY: ${BILIBILI_CREDENTIALS_KEY:-}
+  XIAOHONGSHU_APP_ID: ${XIAOHONGSHU_APP_ID:-}
+  XIAOHONGSHU_APP_SECRET: ${XIAOHONGSHU_APP_SECRET:-}
+  NOTIFICATION_CREDENTIALS_KEY: ${NOTIFICATION_CREDENTIALS_KEY:-}
+  TOPIC_RSS_URLS: ${TOPIC_RSS_URLS:-}
+  TOPIC_AI_ALLOWED_ENDPOINTS: ${TOPIC_AI_ALLOWED_ENDPOINTS:-}
+
 services:
   migrate:
-    image: ${MATRIXARK_IMAGE:-matrixark-api:local}
-    command: [pnpm, db:deploy]
+    <<: *api-image
+    command: [node, apps/api/scripts/prisma.mjs, migrate, deploy]
+    restart: 'no'
     environment:
       DATABASE_URL: ${MATRIXARK_MIGRATION_DATABASE_URL:?Set MATRIXARK_MIGRATION_DATABASE_URL}
 
   api:
-    image: ${MATRIXARK_IMAGE:-matrixark-api:local}
+    <<: *api-image
+    init: true
     restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment: *runtime-environment
+    volumes:
+      - mediadata:/data/storage
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:4000/api/health', {signal: AbortSignal.timeout(3000)}).then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    <<: *api-image
+    command: [node, apps/api/dist/worker.js]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 90s
     depends_on:
       migrate:
         condition: service_completed_successfully
     environment:
-      DATABASE_URL: ${MATRIXARK_DATABASE_URL:?Set MATRIXARK_DATABASE_URL}
-      API_PORT: '4000'
-      API_ORIGIN: ${API_ORIGIN:-http://localhost:3000}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set the HTTPS PUBLIC_BASE_URL}
-      NODE_ENV: production
-      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
-      STORAGE_DRIVER: local
-      STORAGE_LOCAL_DIR: /data/storage
-      SANDBOX_CHANNEL: 'false'
-    ports:
-      - '127.0.0.1:${API_PORT:-4000}:4000'
+      <<: *runtime-environment
+      WORKER_HEALTH_FILE: /tmp/matrixark-worker.id
+      WORKER_DISPATCH_CONCURRENCY: ${WORKER_DISPATCH_CONCURRENCY:-4}
     volumes:
       - mediadata:/data/storage
     healthcheck:
-      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:4000/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
-      interval: 10s
+      test: ['CMD', 'node', 'apps/api/dist/worker/worker-health.js']
+      interval: 15s
       timeout: 5s
-      retries: 5
+      retries: 3
+      start_period: 45s
+
+  web:
+    image: ${MATRIXARK_WEB_IMAGE:-matrixark-web:local}
+    build:
+      context: .
+      dockerfile: infra/web.Dockerfile
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${WEB_PORT:-3000}:3000'
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000', {signal: AbortSignal.timeout(3000)}).then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
 volumes:
   mediadata:
