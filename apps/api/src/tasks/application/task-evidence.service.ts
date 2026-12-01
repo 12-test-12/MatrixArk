@@ -103,9 +103,10 @@ export class TaskEvidenceService {
     };
   }
 
-  async readEvidence(workspaceId: string, id: string, assetId?: string) {
+  async readEvidence(workspaceId: string, id: string, userId: string, role: Role, assetId?: string) {
     const task = await this.prisma.publishTask.findFirst({ where: { id, workspaceId }, include: { result: true } });
     if (!task) throw new NotFoundException('任务不存在');
+    requireTaskExecutor(task, userId, role);
     const image = await this.prisma.asset.findFirst({
       where: { id: assetId ?? task.result?.evidenceAssetId ?? '', workspaceId, taskId: id, kind: 'task_evidence' },
     });

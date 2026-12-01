@@ -444,10 +444,11 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
         {result.platformPublishedAt && <p className="muted small">发表时间 {formatTime(result.platformPublishedAt)}</p>}
         <div className="actions">
           {resultUrl && !task.isSandbox && !trial && <a href={resultUrl} target="_blank" rel="noreferrer" className="button compact"><ExternalLink size={15} aria-hidden="true" />打开作品</a>}
-          {result.evidenceAssetId && <a href={'/api' + path + '/evidence'} target="_blank" rel="noreferrer" className="button compact">
+          {recordable && result.evidenceAssetId && <a href={'/api' + path + '/evidence'} target="_blank" rel="noreferrer" className="button compact">
             <Images size={15} aria-hidden="true" />查看截图
           </a>}
         </div>
+        {!recordable && result.evidenceAssetId && <p className="muted small">回执截图仅当前执行人、负责人和编辑可查看。</p>}
       </div>}
       {!!task.notificationDeliveries?.length && <div className="task-section">
         <h3><Send size={17} aria-hidden="true" />{trial ? '飞书提醒演练' : '飞书提醒'}</h3>
@@ -485,7 +486,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
                 {formatTime(event.details.previousScheduledAt)} → {formatTime(event.details.scheduledAt)}
               </p>}
               {event.details?.remoteId && <p className="muted small">作品 ID {event.details.remoteId}</p>}
-              {event.details?.previous?.evidenceAssetId && <a className="text-button"
+              {recordable && event.details?.previous?.evidenceAssetId && <a className="text-button"
                 href={'/api' + path + '/evidence?assetId=' + encodeURIComponent(event.details.previous.evidenceAssetId)}
                 target="_blank" rel="noreferrer">查看原回执截图</a>}
             </div>

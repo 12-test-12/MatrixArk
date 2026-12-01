@@ -1,6 +1,6 @@
 import {
   Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Res,
-  UploadedFile, UseGuards, UseInterceptors,
+  UploadedFile, UseFilters, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { adjustTaskScheduleSchema, cancelTaskSchema, recordResultSchema, scheduleTasksSchema, TASK_STATUSES, verifyTaskSchema, taskAssignmentSchema } from '@matrixark/shared';
@@ -14,6 +14,7 @@ import { parse } from '../common/zod';
 import { IMAGE_UPLOAD_LIMIT, validateImageUpload } from '../content/storage.service';
 import { WorkspaceGuard } from '../workspaces/workspace.guard';
 import { TasksService } from './tasks.service';
+import { TaskMaterialAccessFilter } from './task-material-access.filter';
 
 const listSchema = z.object({
   status: z.enum(TASK_STATUSES).optional(),
@@ -139,6 +140,7 @@ export class TasksController {
   }
 
   @Get(':id/handoff')
+  @UseFilters(TaskMaterialAccessFilter)
   handoff(@CurrentRole() role: Role, @CurrentUser() user: SessionUser,
     @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
     assertCan(role, 'task:result');
@@ -146,6 +148,7 @@ export class TasksController {
   }
 
   @Get(':id/browser')
+  @UseFilters(TaskMaterialAccessFilter)
   browserStatus(@CurrentRole() role: Role, @CurrentUser() user: SessionUser,
     @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
     assertCan(role, 'task:result');
@@ -190,13 +193,16 @@ export class TasksController {
   }
 
   @Get(':id/evidence')
+  @UseFilters(TaskMaterialAccessFilter)
   async downloadEvidence(
+    @CurrentRole() role: Role,
+    @CurrentUser() user: SessionUser,
     @Param('workspaceId') workspaceId: string,
     @Param('id') id: string,
     @Query('assetId') assetId: unknown,
     @Res() response: Response,
   ) {
-    const { data, mimeType } = await this.tasks.readEvidence(workspaceId, id, parse(z.string().uuid().optional(), assetId));
+    const { data, mimeType } = await this.tasks.readEvidence(workspaceId, id, user.id, role, parse(z.string().uuid().optional(), assetId));
     response.setHeader('content-type', mimeType);
     response.setHeader('x-content-type-options', 'nosniff');
     response.setHeader('cache-control', 'private, no-store');

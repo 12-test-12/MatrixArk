@@ -7,6 +7,31 @@ const { requireTaskExecutor, assignmentAudit } = await import('../dist/tasks/dom
 const { TaskQueryService } = await import('../dist/tasks/application/task-query.service.js');
 const { NotificationsService } = await import('../dist/notifications/notifications.service.js');
 const { taskAssignmentSchema } = await import('@matrixark/shared');
+const { TaskMaterialAccessFilter } = await import('../dist/tasks/task-material-access.filter.js');
+const { ForbiddenException } = await import('@nestjs/common');
+
+test('任务材料拒绝读取日志只记录路由及标识，不写请求内容或凭据', () => {
+  const filter = new TaskMaterialAccessFilter();
+  const logs = [];
+  filter.logger = { warn: (entry) => logs.push(entry) };
+  const userId = randomUUID(), workspaceId = randomUUID(), taskId = randomUUID();
+  const request = { route: { path: '/workspaces/:workspaceId/tasks/:id/evidence' },
+    user: { id: userId, email: 'private@example.test' }, params: { workspaceId, id: taskId },
+    sessionToken: 'private-token', headers: { cookie: 'private-cookie' },
+    query: { assetId: 'private-query' }, body: { screenshot: 'private-image' } };
+  let status, response;
+  const res = { status: (value) => { status = value; return res; }, json: (value) => { response = value; } };
+  const error = new ForbiddenException('当前成员没有任务执行权限');
+  const host = { switchToHttp: () => ({ getRequest: () => request, getResponse: () => res }) };
+  filter.catch(error, host);
+  assert.deepEqual(logs, [{ event: 'task_material_access_denied', route: request.route.path,
+    userId, workspaceId, taskId }]);
+  assert.equal(status, 403);
+  assert.deepEqual(response, error.getResponse());
+  request.params.workspaceId = 'arbitrary-private-input';
+  filter.catch(error, host);
+  assert.equal(logs[1].workspaceId, undefined);
+});
 
 test('我的任务翻页时游标条件不能覆盖执行人筛选', async () => {
   const calls = [];
