@@ -71,7 +71,7 @@ export class WorkerRunnerService {
         this.loop(
           signal,
           'dispatch',
-          () => this.dispatch.dispatchDue({ onActiveChange: this.heartbeats.trackActive }),
+          () => this.dispatch.dispatchDue({ signal, onActiveChange: this.heartbeats.trackActive }),
           '任务派发轮询失败，下轮重试',
           5_000,
         ),

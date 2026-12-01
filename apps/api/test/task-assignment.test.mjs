@@ -9,6 +9,27 @@ const { NotificationsService } = await import('../dist/notifications/notificatio
 const { taskAssignmentSchema } = await import('@matrixark/shared');
 const { TaskMaterialAccessFilter } = await import('../dist/tasks/task-material-access.filter.js');
 const { ForbiddenException } = await import('@nestjs/common');
+const { TaskEvidenceService } = await import('../dist/tasks/application/task-evidence.service.js');
+
+test('仅浏览器辅助任务可关闭自己的窗口，终态及待核实状态仍允许清理，执行权限不放宽', async () => {
+  const task = { selectedMode: 'local_browser', status: 'handed_off', assigneeId: 'alice' };
+  const calls = [];
+  const service = new TaskEvidenceService({ publishTask: { findFirst: async () => task } }, {}, {
+    closeTaskBrowser: async (...args) => { calls.push(args); return { closed: true }; },
+  });
+  for (const status of ['handed_off', 'unknown', 'failed', 'published', 'canceled']) {
+    task.status = status;
+    assert.equal((await service.closeBrowser('ws', 'task', 'alice', 'operator')).closed, true);
+  }
+  for (const mode of ['manual_handoff', 'official_api', 'sandbox', null]) {
+    task.selectedMode = mode;
+    await assert.rejects(() => service.closeBrowser('ws', 'task', 'alice', 'operator'), error => error.getStatus() === 409);
+  }
+  task.selectedMode = 'local_browser';
+  await assert.rejects(() => service.closeBrowser('ws', 'task', 'bob', 'operator'), error => error.getStatus() === 403);
+  await assert.rejects(() => service.closeBrowser('ws', 'task', 'alice', 'viewer'), error => error.getStatus() === 403);
+  assert.deepEqual(calls, Array.from({ length: 5 }, () => ['ws', 'task']));
+});
 
 test('任务材料拒绝读取日志只记录路由及标识，不写请求内容或凭据', () => {
   const filter = new TaskMaterialAccessFilter();

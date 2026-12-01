@@ -71,6 +71,13 @@ jobs:
       - name: 生成 Prisma Client 并构建 API
         run: node apps/api/scripts/prisma.mjs generate && pnpm --filter '@matrixark/api...' build
       - run: bash infra/ci/check-database.sh
+      - name: 保存 Worker 调度回归时间记录
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: worker-fairness-metrics-${{ github.sha }}
+          path: ${{ runner.temp }}/matrixark-db.*/storage/worker-fairness-metrics.json
+          if-no-files-found: ignore
 
   api:
     name: API 与 Web 构建和测试

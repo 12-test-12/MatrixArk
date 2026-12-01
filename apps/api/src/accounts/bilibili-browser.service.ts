@@ -60,7 +60,7 @@ export class BilibiliBrowserService {
     return this.profiles.getTaskStatus(workspaceId, taskId);
   }
 
-  closeTaskBrowser(workspaceId: string, taskId?: string) {
+  closeTaskBrowser(workspaceId: string, taskId: string) {
     return this.profiles.closeTask(workspaceId, taskId);
   }
 

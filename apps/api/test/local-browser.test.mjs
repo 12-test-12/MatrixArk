@@ -37,6 +37,27 @@ async function setup(t) {
   return { root, options, profiles, launches, contexts, setReply: (value) => { reply = value; } };
 }
 
+test('任务只能关闭精确绑定的浏览器，账号页窗口及其他任务窗口不受影响', async (t) => {
+  const { profiles } = await setup(t);
+  const session = await profiles.open('ws-1', 'account-1', '111');
+  const unbound = profiles.getTaskStatus('ws-1', 'task-B');
+  assert.equal(unbound.opened, true, '仍可提示当前有浏览器，供显式切换操作使用');
+  assert.equal(unbound.activeForTask, false);
+  assert.equal(unbound.sessionId, null);
+  assert.equal((await profiles.closeTask('ws-1', 'task-B')).closed, false);
+  assert.equal(profiles.getTaskStatus('ws-1', 'task-B').opened, true);
+  await profiles.prepareDraft('ws-1', session.id, {
+    taskId: 'task-A', kind: 'article', title: 'Title', body: 'Body', tags: [], imagePaths: [],
+  });
+  assert.equal(profiles.getTaskStatus('ws-1', 'task-A').sessionId, session.id);
+  assert.equal(profiles.getTaskStatus('ws-1', 'task-B').sessionId, null);
+  assert.equal((await profiles.closeTask('ws-1', 'task-B')).closed, false);
+  assert.equal((await profiles.closeTask('ws-2', 'task-A')).closed, false);
+  assert.equal((await profiles.closeTask('ws-1', 'task-A')).closed, true);
+  const accountWindow = await profiles.open('ws-1', 'account-1', '111');
+  assert.equal((await profiles.close('ws-1', accountWindow.id)).opened, false, '账号管理独立关闭入口仍可用');
+});
+
 test('publishing rechecks the bound UID before opening creator center and never submits', async (t) => {
   const { profiles, contexts, setReply, launches } = await setup(t);
   const account = { id: 'account-1', workspaceId: 'ws-1', platform: 'bilibili', channelKind: 'manual',
