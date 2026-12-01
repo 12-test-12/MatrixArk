@@ -6,6 +6,7 @@ import { BilibiliOAuthService } from './bilibili-oauth';
 import { MatrixGroupsService } from './matrix-groups.service';
 import { XiaohongshuIdentityService } from './xiaohongshu-identity.service';
 import { LocalBrowserProfiles } from './local-browser-profiles';
+import { BilibiliBrowserService } from './bilibili-browser.service';
 import { config } from '../config';
 
 @Module({
@@ -17,6 +18,7 @@ import { config } from '../config';
     MatrixGroupsService,
     AccountRiskService,
     AccountOnboardingService,
+    BilibiliBrowserService,
   ],
   exports: [
     LocalBrowserProfiles,
@@ -25,6 +27,7 @@ import { config } from '../config';
     MatrixGroupsService,
     AccountRiskService,
     AccountOnboardingService,
+    BilibiliBrowserService,
   ],
 })
 export class AccountsRuntimeModule {}

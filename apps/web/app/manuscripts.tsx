@@ -13,10 +13,11 @@ import { Empty, Feedback, Loading, PageHeader, PlatformIcon, ReviewPicture, Stat
 
 type ReviewFilter = 'all' | 'pending' | 'returned';
 
-function variantLabel(variant?: Pick<Variant, 'status' | 'returned'>) {
+function variantLabel(variant?: Pick<Variant, 'status' | 'returned'> & Partial<Pick<Variant, 'approval'>>) {
   if (!variant) return '未生成';
   if (variant.returned) return '已退回';
-  return variant.status === 'approved' ? '已审核' : '待审核';
+  if (variant.status !== 'approved') return '待审核';
+  return variant.approval?.source === 'policy' ? '策略审批通过' : variant.approval ? '人工审核通过' : '已审批';
 }
 
 function platformOfNotice(platform: Platform, hasVideo: boolean) {
@@ -323,8 +324,9 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
     });
   }
   const immediate = selected.length > 0 && selected.every((account) => ['manual_handoff', 'local_browser'].includes(modeFor(account)!)) ? '立即生成交接待办'
-    : selected.length > 0 && selected.every((account) => modeFor(account) === 'sandbox') ? '立即模拟投稿'
-      : selected.length > 0 && selected.every((account) => modeFor(account) === 'official_api') ? '立即投稿' : '立即执行';
+    : selected.length > 0 && selected.every((account) => modeFor(account) === 'browser_auto') ? '立即自动投稿'
+      : selected.length > 0 && selected.every((account) => modeFor(account) === 'sandbox') ? '立即模拟投稿'
+        : selected.length > 0 && selected.every((account) => modeFor(account) === 'official_api') ? '立即投稿' : '立即执行';
   return <div id="publish-schedule" className="schedule" tabIndex={-1}>
     <h3><CalendarPlus size={17} aria-hidden="true" />安排发布</h3>
     <form className="form-stack" aria-busy={action.busy} onSubmit={(event) => {
@@ -424,6 +426,7 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
               {modes[account.id] && !optionFor(account)?.modes.some((item) => item.mode === modes[account.id] && item.available)
                 && <p className="muted small" role="status">当前选择的方式不可用，请查看原因并重新选择。</p>}
               {modeFor(account) === 'local_browser' && <p className="muted small">先生成已审交接包，再从任务打开对应账号浏览器；完成投稿后手动回填结果。</p>}
+              {modeFor(account) === 'browser_auto' && <p className="muted small">适用于人工审核通过的自有作品。到点后在本机已登录的浏览器里自动填写并点击投稿；提交成功不代表已发布，后续审核状态需到平台核对并手动确认。提交前触发安全验证会转人工处理；开启飞书提醒后推送提交、失败或待核实结果。</p>}
             </li>;
             })}
           </ul>}
@@ -744,15 +747,24 @@ function ManuscriptDetail({ scope, role, id, accounts, drafts, reviewFilter, cha
           <div className="actions">
             {reviewable && !rejecting && <button type="button" className="button primary"
               disabled={action.busy || !issues || issues.length !== 0} onClick={approve}>
-              <ShieldCheck size={17} aria-hidden="true" />确认审核
+              <ShieldCheck size={17} aria-hidden="true" />确认人工审核
             </button>}
             {reviewable && <button ref={rejectButton} type="button" className="button" disabled={action.busy}
               aria-expanded={rejecting} aria-controls={rejecting ? rejectFormId : undefined}
               onClick={() => { action.reset(); setRejecting(!rejecting); }}>退回修改</button>}
             {approved && snapshot?.approval && <span className="approved-note"><CircleCheck size={16} aria-hidden="true" />
-              {formatTime(snapshot.approval.approvedAt)} 确认
+              {snapshot.approval.source === 'policy' ? '策略审批通过' : '人工审核通过'} · {formatTime(snapshot.approval.approvedAt)}
             </span>}
           </div>
+          {approved && snapshot?.approval?.source === 'policy' && <div className="check-list">
+            <strong>策略审批记录</strong>
+            <p className="muted small">AI 生成内容已通过预设规则检查，仍须核对事实、图片与平台规则，并由人工最终确认发布；仅可选择人工交接或本地浏览器辅助。</p>
+            {snapshot.approval.policy && <>
+              <p className="muted small">策略 {snapshot.approval.policy.version} · 计划 {snapshot.approval.policy.planId} · 运行 {snapshot.approval.policy.runId}</p>
+              <p className="muted small">启用负责人 ID：{snapshot.approval.policy.enabledById}</p>
+              <ul>{snapshot.approval.policy.checks.map((check, index) => <li key={index}>{check}</li>)}</ul>
+            </>}
+          </div>}
           {reviewable && rejecting && <form id={rejectFormId} className="form-stack" onSubmit={reject}>
             <label>退回原因<textarea name="reason" required maxLength={500} rows={3} autoFocus
               aria-invalid={Boolean(action.error)} aria-describedby={action.error ? rejectFormId + '-error' : undefined}

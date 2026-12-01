@@ -28,18 +28,18 @@ if (!manual) {
       path.startsWith('apps/api/src/accounts/') || path === 'apps/api/src/app.module.ts' ||
       path.startsWith('apps/api/src/auth/') || path.startsWith('apps/api/src/workspaces/') ||
       path.startsWith('apps/api/src/notifications/') || path.startsWith('apps/api/src/common/') ||
-      path.startsWith('apps/api/src/worker/') ||
+      path.startsWith('apps/api/src/worker/') || path.startsWith('apps/api/src/automation/') ||
       path.startsWith('apps/api/test/') || path === 'apps/api/src/worker.ts' ||
       path.startsWith('packages/adapters/src/') ||
       ['infra/ci/check-database.sh', 'packages/shared/src/platform.ts', 'packages/shared/src/schemas.ts',
         'packages/shared/src/variant-rules.ts', 'packages/shared/src/status.ts'].includes(path),
     );
     api = common || files.some((path) =>
-      path.startsWith('apps/api/src/') || path.startsWith('apps/web/') || path.startsWith('packages/') || [
-        'apps/api/scripts/prisma.mjs', 'apps/api/prisma/schema.prisma', 'apps/api/tsconfig.json',
+      path.startsWith('apps/api/src/') || path.startsWith('apps/api/scripts/') || path.startsWith('apps/api/test/') || path.startsWith('apps/web/') || path.startsWith('packages/') || [
+        'apps/api/prisma/schema.prisma', 'apps/api/tsconfig.json',
         'apps/api/tsconfig.build.json', 'apps/api/nest-cli.json', 'tsconfig.base.json', '.env.example',
         'docker-compose.yml', '.dockerignore', 'infra/api.Dockerfile', 'infra/web.Dockerfile',
-        'infra/compose.env.example', 'infra/ci/deployment.test.mjs',
+        'infra/compose.env.example', 'infra/ci/deployment.test.mjs', 'infra/ci/check-browser.mjs',
       ].includes(path),
     );
   } catch {

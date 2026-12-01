@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, Check, CircleUserRound, LogOut, Radio, X } from 'lucide-react';
 import { Accounts } from './accounts';
+import { Automation } from './automation';
 import {
   api, ApiError, canEdit, canMonitorWorker, canRecord, messageOf, post, roleLabel, scopeFor, useAction, useResource,
   type Account, type Session, type Workspace, type WorkbenchSummary,
@@ -140,16 +141,24 @@ function SignIn({ onSession, onClose, initialError }: {
 }
 
 function WorkspaceBody({ workspace, currentUserId, section, itemId, topicView, topicWorkId, onTopicView, onTopicWork, drafts, openTasks, openAccounts, openPerformance, openManuscript,
-  openManuscripts, summary }: {
+  openManuscripts, openTopics, summary }: {
   workspace: Workspace; currentUserId: string; section: Section; itemId: string; openTasks: (id: string) => void; openAccounts: () => void;
   topicView: TopicView; topicWorkId: string; onTopicView: (view: TopicView) => void; onTopicWork: (id: string) => void;
   drafts: ManuscriptDrafts; openPerformance: (id: string) => void; openManuscript: (id: string) => void;
-  openManuscripts: () => void; summary: ReturnType<typeof useResource<WorkbenchSummary>>;
+  openManuscripts: () => void; openTopics: () => void; summary: ReturnType<typeof useResource<WorkbenchSummary>>;
 }) {
   const scope = scopeFor(workspace.id);
   const accounts = useResource<Account[]>(section === 'accounts' || section === 'manuscripts' ? scope + '/accounts' : null);
   if (section === 'manuscripts') return <Manuscripts scope={scope} role={workspace.role} accounts={accounts} drafts={drafts} initialId={itemId}
     openTasks={openTasks} openAccounts={openAccounts} refreshSummary={summary.refresh} />;
+  if (section === 'automation') return workspace.role === 'owner'
+    ? <Automation key={scope} scope={scope} onNavigate={(target, id) => {
+      if (target === 'tasks') openTasks(id ?? '');
+      else if (target === 'manuscripts') openManuscript(id ?? '');
+      else if (target === 'accounts') openAccounts();
+      else openTopics();
+    }} />
+    : <section className="card"><Empty icon={Check} title="仅负责人可管理自动内容计划" /></section>;
   if (section === 'topics') return <Topics scope={scope} openManuscript={openManuscript} canConfigureAi={workspace.role === 'owner'}
     view={topicView} selected={topicWorkId} onView={onTopicView} onSelect={onTopicWork} />;
   if (section === 'tasks') return <Tasks scope={scope} role={workspace.role} currentUserId={currentUserId} initialId={itemId} trial={workspace.trial}
@@ -210,7 +219,7 @@ export default function Home() {
     const controller = new AbortController();
     const expired = () => { drafts.clear(); restoreNavigation(''); setStartupError('登录已过期，请重新登录。'); setShowSignIn(true); setSession(null); };
     window.addEventListener('matrixark-session-expired', expired);
-    void api<Session>('/auth/me', { signal: controller.signal }).then((current) => {
+    void api<Session>('/auth/me', { signal: controller.signal, timeoutMs: 10_000 }).then((current) => {
       if (!controller.signal.aborted) {
         restoreNavigation(current.user.id, current.workspaces);
         setSession(current);
@@ -321,7 +330,7 @@ export default function Home() {
       onTopicWork={(id) => updateLocation({ topicWorkId: id })}
       openPerformance={(id) => openSection('performance', id)} openManuscript={(id) => openSection('manuscripts', id)}
       openTasks={(id) => { summary.refresh(); openSection('tasks', id); }} openAccounts={() => openSection('accounts')}
-      openManuscripts={() => openSection('manuscripts')} summary={summary} />
+      openManuscripts={() => openSection('manuscripts')} openTopics={() => openSection('topics')} summary={summary} />
       : <section className="card"><Empty icon={Check} title="暂无可访问的工作室" description="加入工作室后可查看稿件和任务。" /></section>}
   </Workbench>;
 }

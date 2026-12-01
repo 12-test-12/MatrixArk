@@ -44,7 +44,7 @@ export function FeishuSettings({ scope, summary, openTasks }: {
       key: 'rules',
       label: '已启用通知规则',
       value: activeRuleCount === null ? '—' : `${activeRuleCount} / 2`,
-      note: '对应任务交接提醒与账号风险告警',
+      note: '对应任务交接、自动投稿结果提醒与账号风险告警',
       icon: CheckCircle2,
       tone: activeRuleCount ? 'sky' : 'neutral',
     },
@@ -126,8 +126,8 @@ export function FeishuSettings({ scope, summary, openTasks }: {
             <div className="notify-rule-list" role="group" aria-label="飞书触发规则">
               <div className="notify-rule-item">
                 <div>
-                  <strong>人工交接与 4 小时未回填提醒</strong>
-                  <small>任务到达交接点即时提醒，超过 4 小时未回填时触发二次提醒。</small>
+                  <strong>任务交接、分工与自动投稿结果提醒</strong>
+                  <small>任务交接、分工及自动投稿已提交、失败或结果待核实时推送；交接超过 4 小时未回填时再次提醒。投稿已提交不代表作品已发布，需到平台核对审核结果。</small>
                 </div>
                 <label className="checkbox-field">
                   <input name="enabled" type="checkbox" defaultChecked={setting.enabled} disabled={busy} />开启

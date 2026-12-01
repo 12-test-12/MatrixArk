@@ -93,6 +93,7 @@ export class TaskCommandService {
           pending.push({
             workspaceId, accountId: account.id, variantId: variant.id, scheduledAt: slotDate, createdById: userId,
             variantContentHash: variant.contentHash,
+            requiresHumanPublish: variant.approval?.source === 'policy',
             selectedMode,
             ...(input.assigneeId && { proposedAssigneeId: input.assigneeId, assignedById: userId, assignedAt: now,
               assignmentStatus: 'pending', assignmentVersion: 1, assignmentNote: '创建任务时指定执行人' }),
@@ -249,7 +250,9 @@ export class TaskCommandService {
         include: { result: true, account: { select: { ...taskRelations.account.select, externalId: true, accessMethod: true } } },
       });
       requireTaskExecutor(task, userId, role);
-      if (task.status !== 'unknown' && !(task.status === 'failed' && input.outcome === 'not_received')) {
+      const browserAccepted = task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status);
+      if (browserAccepted ? input.outcome !== 'published'
+        : task.status !== 'unknown' && !(task.status === 'failed' && input.outcome === 'not_received')) {
         throw new ConflictException('任务当前状态不能提交此项核对');
       }
       if (input.outcome === 'published' && isUnverifiedBilibiliAccount(task.account)) {
@@ -272,7 +275,7 @@ export class TaskCommandService {
         this.platforms.validateRemoteId(task.account.platform, input.remoteId);
         if (task.result?.remoteId && task.result.remoteId !== input.remoteId) throw new ConflictException('文章 ID 与现有回执不一致');
       }
-      const verified = await transitionTask(
+      const verified = browserAccepted ? task : await transitionTask(
         tx,
         task,
         {
@@ -293,7 +296,7 @@ export class TaskCommandService {
         return presentTask(verified);
       }
       const state = input.outcome === 'accepted' ? 'submitted' : 'published';
-      assertTransition('verified', state);
+      assertTransition(verified.status, state);
       const evidenceAssetId = await this.evidence.validateEvidence(tx, workspaceId, id, 'evidenceAssetId' in input ? input.evidenceAssetId : undefined);
       const receipt = {
         workspaceId, taskId: id, state, recordedById: userId, recordedAt: await databaseTime(tx), note: input.reason,

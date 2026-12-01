@@ -18,9 +18,15 @@ const restoreTheme = `try {
   if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
 } catch {}`;
 
+// 首帧背景：浏览器在解析脚本前先用 color-scheme 画布色，主题不一致时会闪黑/闪白。
+const initialCanvas = `html{background:#f1f3f9}@media (prefers-color-scheme:dark){html:not([data-theme="light"]){background:#090d17}}html[data-theme="dark"]{background:#090d17}html[data-theme="light"]{background:#f1f3f9}`;
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   return <html lang="zh-CN" suppressHydrationWarning>
-    <head><script dangerouslySetInnerHTML={{ __html: restoreTheme }} /></head>
+    <head>
+      <style dangerouslySetInnerHTML={{ __html: initialCanvas }} />
+      <script dangerouslySetInnerHTML={{ __html: restoreTheme }} />
+    </head>
     <body>{children}<ToastViewport /><ConfirmViewport /></body>
   </html>;
 }

@@ -7,7 +7,7 @@ import { isUnverifiedBilibiliAccount } from '../../accounts/publish-account';
 import { config } from '../../config';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { AutomaticClaim, bilibiliAuthorizationRequired, hasApproval, publishableVariant, publishVariant } from '../domain/task-policy';
+import { AutomaticClaim, bilibiliAuthorizationRequired, hasApproval, isBrowserAutoClaim, publishableVariant, publishVariant } from '../domain/task-policy';
 import { transitionTask } from '../domain/task-transition';
 import { databaseTime, hasLateAcceptance, lockRow } from '../infrastructure/task-locks';
 import { TaskPlatformService } from '../infrastructure/task-platform.service';
@@ -58,6 +58,10 @@ export class TaskClaimService {
         try { await this.platforms.requireReady(tx, account, variant, now, trial, task.selectedMode, task.id); }
         catch (error) { modeError = (error as Error).message; }
       }
+      if ((task.requiresHumanPublish || variant.approval?.source === 'policy')
+        && (channel !== 'manual' || isBrowserAutoClaim({ channel, task }))) {
+        modeError = '此任务必须由人工最终发布，禁止自动投稿';
+      }
       const appReady = !modeError && await this.platforms.applicationReady(tx, account, channel);
       if (!appReady || !hasApproval(variant) || variant.contentHash !== task.variantContentHash
         || account.platform !== variant.platform || !channel || !this.platforms.supportsContent(account.platform, channel, variant)) {
@@ -99,7 +103,9 @@ export class TaskClaimService {
         },
       );
 
-      if (channel !== 'manual') return { task, variant, account, channel, leaseId, trial };
+      if (channel !== 'manual' || isBrowserAutoClaim({ channel, task })) {
+        return { task, variant, account, channel, leaseId, trial };
+      }
 
       // 人工交接只产生本地回执，与领取在同一事务提交。
       const receipt = await this.adapters.resolve(account.platform, 'manual').publish({

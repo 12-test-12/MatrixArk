@@ -38,7 +38,7 @@ export class TaskDispatchService {
           ] }] : [])],
         },
         orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }], take: 50,
-        select: { id: true, workspaceId: true, accountId: true, variantId: true, scheduledAt: true,
+        select: { id: true, workspaceId: true, accountId: true, variantId: true, scheduledAt: true, selectedMode: true,
           variant: { select: { manuscriptId: true } } },
       });
       for (const row of rows) {
@@ -58,6 +58,7 @@ export class TaskDispatchService {
     let remaining = 50;
     let failure: { error: unknown } | undefined;
     const busyAccounts = new Set<string>();
+    let browserBusy = false;
     // 每个空闲执行位才领取下一条；游标跨过受阻候选，租约不在本地队列中空耗。
     await runBounded(Array.from({ length: concurrency }), concurrency, async () => {
       try {
@@ -67,12 +68,17 @@ export class TaskDispatchService {
           const next = await candidates.next();
           if (next.done || failure || options.signal?.aborted) return;
           const candidate = next.value;
-          if (busyAccounts.has(candidate.accountId)) { remaining++; continue; }
-          const outcome = await this.claims.claim(candidate);
+          const browserAuto = candidate.selectedMode === 'browser_auto';
+          if (busyAccounts.has(candidate.accountId) || (browserAuto && browserBusy)) { remaining++; continue; }
+          if (browserAuto) browserBusy = true;
+          let outcome;
+          try { outcome = await this.claims.claim(candidate); }
+          finally { if (browserAuto) browserBusy = false; }
           if (!outcome) { remaining++; continue; }
           dispatched++;
           if (outcome === true) continue;
           busyAccounts.add(candidate.accountId);
+          if (browserAuto) browserBusy = true;
           options.onActiveChange?.(1);
           try {
             await this.executor.submitClaim(outcome, {
@@ -84,6 +90,7 @@ export class TaskDispatchService {
               error instanceof Error ? error.stack : String(error));
           } finally {
             busyAccounts.delete(candidate.accountId);
+            if (browserAuto) browserBusy = false;
             options.onActiveChange?.(-1);
           }
         }

@@ -2,7 +2,7 @@ import type { PublishReceipt } from '@matrixark/adapters';
 import { type PublishInput } from '@matrixark/adapters';
 import { COMMITTED_STATUSES } from '@matrixark/shared';
 import { ConflictException } from '@nestjs/common';
-import { Prisma, type ChannelAccount, type Platform, type PublicationMetrics, type PublishResult, type PublishTask, type TaskStatus } from '@prisma/client';
+import { Prisma, type ChannelAccount, type ChannelKind, type Platform, type PublicationMetrics, type PublishResult, type PublishTask, type TaskStatus } from '@prisma/client';
 import { inspectSnapshot, variantSnapshot } from '../../content/content.service';
 
 export const bilibiliAuthorizationRequired = 'B 站账号尚未通过官方授权，请连接已授权账号后重新安排发布';
@@ -27,10 +27,15 @@ export type AutomaticClaim = {
   task: PublishTask;
   variant: PublishableVariant;
   account: ChannelAccount;
-  channel: 'official' | 'sandbox';
+  channel: ChannelKind;
   leaseId: string;
   trial: boolean;
 };
+
+/** 浏览器自动投稿：由本机已登录的浏览器完成预填、点击发布和回执捕获。 */
+export function isBrowserAutoClaim(claim: Pick<AutomaticClaim, 'channel' | 'task'>) {
+  return claim.channel === 'manual' && claim.task.selectedMode === 'browser_auto';
+}
 
 export function hasApproval(variant: PublishableVariant) {
   return !variant.manuscript.archivedAt && variant.status === 'approved'

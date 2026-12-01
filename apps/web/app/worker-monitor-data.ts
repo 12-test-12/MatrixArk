@@ -1,7 +1,7 @@
 import type { WorkerMonitorSnapshot } from './api';
 
 export const monitorLoops: Record<string, string> = {
-  topics: '选题采集', metrics: '成效同步', monitor: '积压巡检', dispatch: '任务派发',
+  topics: '选题采集', automation: '自动内容计划', metrics: '成效同步', monitor: '积压巡检', dispatch: '任务派发',
   receipts: '回执回读', heartbeat: '心跳上报', accountRisks: '账号体检', notifications: '飞书投递',
 };
 

@@ -3,6 +3,7 @@ import { assertTransition } from '@matrixark/shared';
 import { Injectable } from '@nestjs/common';
 import { Prisma, type PublishTask } from '@prisma/client';
 import { config } from '../../config';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { runBounded } from '../../worker/concurrency';
 import { receiptDetails } from '../domain/task-policy';
@@ -15,6 +16,7 @@ export class TaskReceiptService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly platforms: TaskPlatformService,
+    private readonly notifications: NotificationsService,
   ) { }
 
   async pollAutomaticResults() {
@@ -82,6 +84,8 @@ export class TaskReceiptService {
         details: receiptDetails(receipt),
       },
     );
-
+    if (task.selectedMode === 'browser_auto') {
+      await this.notifications.enqueuePublishResult(tx, task.workspaceId, task.id, now, state);
+    }
   }
 }

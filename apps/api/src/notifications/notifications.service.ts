@@ -165,6 +165,18 @@ export class NotificationsService {
     }), skipDuplicates: true });
   }
 
+  /** 与结果在同一事务入队；每次尝试以回执时间防重。 */
+  async enqueuePublishResult(tx: Prisma.TransactionClient, workspaceId: string, taskId: string, at: Date,
+    status: string) {
+    const kind = status === 'failed' ? 'publish_failed' : status === 'unknown' ? 'publish_unknown'
+      : status === 'submitted' || status === 'under_review' || status === 'published' ? 'publish_succeeded' : null;
+    if (!kind) return;
+    await tx.notificationDelivery.createMany({
+      data: [{ workspaceId, taskId, kind, dedupeKey: `publish:${kind}:${at.toISOString()}`, scheduledAt: at, nextAttemptAt: at }],
+      skipDuplicates: true,
+    });
+  }
+
   async deliverDue(signal?: AbortSignal) {
     const now = await databaseTime(this.prisma);
     const due = await this.prisma.notificationDelivery.findMany({
@@ -184,6 +196,7 @@ export class NotificationsService {
       const current = await this.prisma.notificationDelivery.findUnique({
         where: { id: delivery.id },
         include: { task: { select: { status: true, handedOffAt: true, executionChannel: true, assignmentVersion: true, assignmentStatus: true,
+          result: { select: { recordedAt: true } },
           account: { select: { platform: true, channelKind: true, accessMethod: true, externalId: true } } } },
           workspace: { select: { notificationSetting: true } } },
       });
@@ -209,12 +222,19 @@ export class NotificationsService {
   private isStillWaiting(delivery: NotificationDelivery, task: {
     status: string; handedOffAt: Date | null; executionChannel: string | null;
     assignmentVersion: number; assignmentStatus: string;
+    result?: { recordedAt: Date } | null;
     account: { platform: Platform; channelKind: ChannelKind; accessMethod: AccountAccessMethod; externalId: string | null };
   }) {
     if (delivery.kind === 'assignment_changed') {
       return !['published', 'canceled'].includes(task.status)
         && (delivery.dedupeKey === `assignment:${task.assignmentVersion}:now`
           || (task.assignmentStatus !== 'accepted' && delivery.dedupeKey === `assignment:${task.assignmentVersion}:reminder`));
+    }
+    if (delivery.kind === 'publish_succeeded' || delivery.kind === 'publish_failed' || delivery.kind === 'publish_unknown') {
+      const eligible = delivery.kind === 'publish_succeeded' ? ['submitted', 'under_review', 'published'].includes(task.status)
+        : task.status === (delivery.kind === 'publish_failed' ? 'failed' : 'unknown');
+      return eligible && Boolean(task.result
+        && delivery.dedupeKey === `publish:${delivery.kind}:${task.result.recordedAt.toISOString()}`);
     }
     // 人工交接提醒覆盖小红书和已核验的 B 站账号；历史仅 UID 的 B 站账号连交接包都被拦截，不再提醒。
     // 官方投稿熔断后保留原执行通道供审计，已交接任务同样需要提醒运营回填。
@@ -230,6 +250,7 @@ export class NotificationsService {
         where: { id: candidate.id },
         include: { task: { include: {
           variant: { select: { title: true } },
+          result: { select: { recordedAt: true, remoteUrl: true, remoteId: true, note: true } },
           account: { select: { displayName: true, operator: true, platform: true, channelKind: true, accessMethod: true, externalId: true } },
           createdBy: { select: { name: true, email: true } },
           assignee: { select: { name: true } }, proposedAssignee: { select: { name: true } },
@@ -268,8 +289,13 @@ export class NotificationsService {
           : delivery.task.assignee ? '已接单，等待处理' : '未分配，有执行权限的成员可认领';
       const headline = delivery.kind === 'assignment_changed'
         ? delivery.dedupeKey.endsWith(':reminder') ? '任务分工超过 30 分钟仍待处理' : '任务分工更新'
-        : delivery.kind === 'handoff_ready' ? '发布任务待交接处理' : '发布任务交接后 4 小时仍未回填';
+        : delivery.kind === 'handoff_ready' ? '发布任务待交接处理'
+          : delivery.kind === 'publish_succeeded' ? '浏览器自动投稿已提交（待平台审核）'
+            : delivery.kind === 'publish_failed' ? '浏览器自动投稿失败'
+              : delivery.kind === 'publish_unknown' ? '浏览器投稿结果待核实（请勿重复投稿）'
+                : '发布任务交接后 4 小时仍未回填';
       const platformText = account.platform === 'xiaohongshu' ? '小红书' : 'B 站';
+      const publishResult = ['publish_succeeded', 'publish_failed', 'publish_unknown'].includes(delivery.kind);
       const text = [`MatrixArk · ${headline}`, `${delivery.workspace.name} · ${platformText} · ${account.displayName}`,
         variant.title,
         `任务创建人：${createdBy.name}（账号：${createdBy.email}）`,
@@ -281,7 +307,14 @@ export class NotificationsService {
           ...(delivery.task.assignmentNote ? [`分工说明：${delivery.task.assignmentNote}`] : []),
           delivery.task.assignee && delivery.task.proposedAssignee ? '新执行人接单前，原执行人继续负责。' : '任务创建人负责跟进承接，工作室负责人或编辑可以重新指派。',
           '请在工作台打开「发布任务」，在「我的任务」接单或说明无法承接原因；未分配任务可在「未分配」认领。',
-        ] : ['请在工作台打开「发布任务 → 待回填」查看并处理。']),
+        ] : publishResult
+          ? [
+            ...(delivery.task.result?.remoteId ? [`作品号：${delivery.task.result.remoteId}`] : []),
+            ...(delivery.task.result?.remoteUrl ? [`作品链接：${delivery.task.result.remoteUrl}`] : []),
+            ...(delivery.task.result?.note ? [`说明：${delivery.task.result.note}`] : []),
+            '请在工作台打开「发布任务」核对平台审核结果；结果未确认时不要重新投稿。',
+          ]
+          : ['请在工作台打开「发布任务 → 待回填」查看并处理。']),
         ...(config.publicBaseUrl ? [config.publicBaseUrl] : [])].join('\n').replaceAll('<', '＜').replaceAll('>', '＞');
       return { delivery: claimed, setting, text };
     });
@@ -327,6 +360,9 @@ export class NotificationsService {
         assignment_changed: ['已模拟任务分工提醒', '任务分工提醒已送达'],
         handoff_ready: ['已模拟交接提醒', '交接提醒已送达'],
         overdue_reminder: ['已模拟 2 分钟未回填提醒', '4 小时未回填提醒已送达'],
+        publish_succeeded: ['已模拟自动投稿成功提醒', '自动投稿成功提醒已送达'],
+        publish_failed: ['已模拟自动投稿失败提醒', '自动投稿失败提醒已送达'],
+        publish_unknown: ['已模拟投稿结果待核实提醒', '投稿结果待核实提醒已送达'],
       }[delivery.kind][simulated ? 0 : 1];
       const eventReason = status === 'sent' ? sentText : reason;
       await tx.taskEvent.create({

@@ -6,7 +6,7 @@ import { AccountRiskService } from '../../accounts/account-risk.service';
 import { config } from '../../config';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { AutomaticClaim, receiptDetails } from '../domain/task-policy';
+import { AutomaticClaim, isBrowserAutoClaim, receiptDetails } from '../domain/task-policy';
 import { transitionTask } from '../domain/task-transition';
 import { databaseTime, hasLateAcceptance, lockRow } from '../infrastructure/task-locks';
 import { TaskPlatformService } from '../infrastructure/task-platform.service';
@@ -33,8 +33,9 @@ export class TaskExecutorService {
 
   async submitClaim({ task, variant, account, channel, leaseId, trial }: AutomaticClaim, options: SubmitClaimOptions = {}) {
     const claim = { task, variant, account, channel, leaseId, trial };
+    const browserAuto = isBrowserAutoClaim(claim);
     let leaseLost = false;
-    const { adapter, input } = await this.platforms.createExecution(claim, async () => {
+    const beforeSubmit = async () => {
       if (leaseLost) return false;
       const now = await databaseTime(this.prisma);
       const lease = await this.prisma.publishTask.findFirst({
@@ -42,13 +43,15 @@ export class TaskExecutorService {
           id: task.id, status: 'dispatching', leaseId, leaseExpiresAt: { gt: now },
           account: {
             archivedAt: null, authStatus: 'active', credentialsUpdatedAt: account.credentialsUpdatedAt,
-            authExpiresAt: { gt: now }, OR: [{ rateLimitedUntil: null }, { rateLimitedUntil: { lte: now } }]
+            ...(!browserAuto && { authExpiresAt: { gt: now } }),
+            OR: [{ rateLimitedUntil: null }, { rateLimitedUntil: { lte: now } }]
           }
         },
         select: { id: true },
       });
       return Boolean(lease) && (task.attempts === 0 || !await hasLateAcceptance(this.prisma, task.id));
-    });
+    };
+    const execution = browserAuto ? undefined : await this.platforms.createExecution(claim, beforeSubmit);
 
     const renewMs = options.leaseRenewIntervalMs ?? config.worker.leaseRenewIntervalMs;
     const extendMs = options.leaseExtendMs ?? config.worker.leaseDurationMs;
@@ -72,23 +75,30 @@ export class TaskExecutorService {
     let failure: PublishReceipt | undefined;
     let receipt: PublishReceipt;
     try {
-      try {
-        await this.platforms.preflight(adapter, input, claim);
-      } catch (error) {
-        failure = {
-          status: 'failed',
-          message: error instanceof Error && error.message
-            ? error.message
-            : '投稿前检查失败，文章尚未提交。请检查授权、专栏字段和图片格式',
-        };
+      if (browserAuto) {
+        receipt = await this.platforms.publishViaBrowser(claim, beforeSubmit).catch((): PublishReceipt => ({
+          status: 'unknown', message: '浏览器自动投稿结果未确认，请核实创作中心记录',
+        }));
+      } else {
+        try {
+          await this.platforms.preflight(execution!.adapter, execution!.input, claim);
+        } catch (error) {
+          failure = {
+            status: 'failed',
+            message: error instanceof Error && error.message
+              ? error.message
+              : '投稿前检查失败，文章尚未提交。请检查授权、专栏字段和图片格式',
+          };
+        }
+        receipt = failure ?? await execution!.adapter.publish(execution!.input).catch((): PublishReceipt => ({
+          status: 'unknown', message: '提交结果未确认，请核实平台记录',
+        }));
       }
-      receipt = failure ?? await adapter.publish(input).catch((): PublishReceipt => ({
-        status: 'unknown', message: '提交结果未确认，请核实平台记录',
-      }));
     } finally {
       if (heartbeat) clearInterval(heartbeat);
     }
-    const captchaBroken = channel === 'official' && receipt.status === 'failed' && this.isCaptchaCircuitBreak(receipt);
+    const captchaBroken = (channel === 'official' || browserAuto)
+      && receipt.status === 'failed' && this.isCaptchaCircuitBreak(receipt);
     await this.prisma.$transaction(async (tx) => {
       if (!(await lockRow(tx, 'task', task.workspaceId, task.id))) return;
       const current = await tx.publishTask.findUniqueOrThrow({ where: { id: task.id } });
@@ -118,13 +128,13 @@ export class TaskExecutorService {
         message: receipt.message || '发布触发平台验证码或安全验证，任务已自动熔断并转入人工交接（绝不自动绕过验证）',
         forceNotify: true,
       }).catch(() => undefined);
-    } else if (channel === 'official' && receipt.status === 'failed') {
+    } else if ((channel === 'official' || browserAuto) && receipt.status === 'failed') {
       await this.risks.recordRisk({
         workspaceId: task.workspaceId,
         accountId: account.id,
         level: 'risk',
         kind: 'publish_failed',
-        message: receipt.message || '官方通道投稿失败，请检查账号授权与平台状态',
+        message: receipt.message || (browserAuto ? '浏览器自动投稿失败，请检查浏览器登录与投稿页必填项' : '官方通道投稿失败，请检查账号授权与平台状态'),
       }).catch(() => undefined);
     }
   }

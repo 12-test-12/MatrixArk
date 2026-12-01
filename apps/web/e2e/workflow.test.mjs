@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { mockWorkspace, scope, workspaceId } from './fixture.mjs';
+
+// 复用 API 已安装的 Playwright；不为同一浏览器再增加一份测试依赖。
+const { chromium } = createRequire(new URL('../../api/package.json', import.meta.url))('playwright-core');
+let browser;
+before(async () => {
+  browser = await chromium.launch({ headless: true, ...(process.env.MATRIXARK_E2E_CHANNEL ? { channel: process.env.MATRIXARK_E2E_CHANNEL } : {}) });
+});
+after(async () => { await browser?.close(); });
+
+async function fixture(t, options) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
+  await context.tracing.start({ screenshots: true, snapshots: true });
+  const api = await mockWorkspace(context, options);
+  const page = await context.newPage();
+  page.setDefaultTimeout(15_000);
+  const errors = [];
+  let passed = false;
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(async () => {
+    try {
+      if (!passed) {
+        const directory = resolve('test-results/browser');
+        await mkdir(directory, { recursive: true });
+        const name = t.name.replace(/[^a-z0-9-]/gi, '-');
+        await page.screenshot({ path: resolve(directory, `${name}.png`), fullPage: true });
+        await context.tracing.stop({ path: resolve(directory, `${name}.zip`) });
+      } else await context.tracing.stop();
+    } finally { await context.close(); }
+  });
+  return { page, ...api, assertHealthy() { assert.deepEqual(errors, [], '浏览器不得抛出未捕获异常'); assert.deepEqual(api.unexpected, [], '模拟接口不能掩盖契约变化'); passed = true; } };
+}
+
+test('owner-creates-reviews-schedules-and-records-a-manual-task', { timeout: 120_000 }, async t => {
+  const f = await fixture(t);
+  const { page } = f;
+  await page.addInitScript(({ workspaceId }) => {
+    if (!localStorage.getItem('matrixark-navigation:owner-fixture')) {
+      localStorage.setItem('matrixark-navigation:owner-fixture', JSON.stringify({ workspaceId, locations: { [workspaceId]: { section: 'manuscripts' } } }));
+    }
+  }, { workspaceId });
+  await page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await page.getByRole('button', { name: '登录工作台', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('邮箱', { exact: true }).fill('owner@example.test');
+  await dialog.getByLabel('密码', { exact: true }).fill('browser-fixture-password');
+  await dialog.getByRole('button', { name: '登录', exact: true }).click();
+  await page.getByRole('navigation').getByRole('button', { name: '原稿与审核', exact: true }).click();
+  await page.getByRole('button', { name: '新建原稿', exact: true }).first().click();
+  await page.getByLabel('标题', { exact: true }).fill('浏览器关键流程回归稿件');
+  await page.getByLabel('正文', { exact: true }).fill('这是一篇只存在于模拟 API 中的回归稿件，用于验证审核、排期与回填流程。');
+  await page.getByRole('button', { name: '创建原稿', exact: true }).click();
+  await page.getByLabel('上传原稿配图').setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: f.png });
+  await page.getByRole('button', { name: '查看完整图片：cover.png', exact: true }).waitFor();
+  await page.getByRole('button', { name: '生成小红书版本', exact: true }).click();
+  await page.getByRole('button', { name: '确认人工审核', exact: true }).click();
+  await page.getByText('人工审核通过 ·', { exact: false }).waitFor();
+  await page.getByRole('checkbox', { name: /回归测试账号/ }).check();
+  await page.getByRole('button', { name: '为 1 个账号排期', exact: true }).click();
+  await page.getByRole('heading', { name: '发布任务', exact: true }).waitFor();
+  assert.equal(f.task().status, 'scheduled');
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path === scope + '/tasks').length, 1);
+
+  // 到点交接由 Worker 的数据库集成测试覆盖；这里模拟其已完成交接的 API 快照。
+  f.handoff();
+  await page.getByRole('button', { name: '刷新任务', exact: true }).click();
+  await page.getByRole('heading', { name: '回填发布结果', exact: true }).waitFor();
+  await page.getByRole('heading', { name: /已审交接包/ }).waitFor();
+  await page.getByLabel('作品链接或分享文案').fill('https://www.xiaohongshu.com/explore/0123456789abcdef01234567');
+  await page.getByRole('button', { name: '保存回填结果', exact: true }).click();
+  await page.getByRole('link', { name: '打开作品', exact: true }).waitFor();
+  assert.equal(f.task().status, 'published');
+  assert.equal(f.task().result.remoteUrl, 'https://www.xiaohongshu.com/explore/0123456789abcdef01234567');
+  await page.reload();
+  await page.getByRole('heading', { name: '发布任务', exact: true }).waitFor();
+  await page.getByRole('link', { name: '打开作品', exact: true }).waitFor();
+  f.assertHealthy();
+});
+
+test('operator-can-read-own-handoff-but-cannot-create-or-review', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { role: 'operator', loggedIn: true, seeded: true });
+  await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await f.page.getByRole('heading', { name: '回填发布结果', exact: true }).waitFor();
+  await f.page.getByRole('heading', { name: /已审交接包/ }).waitFor();
+  await f.page.getByRole('navigation').getByRole('button', { name: '原稿与审核', exact: true }).click();
+  await f.page.getByRole('heading', { name: '原稿与审核', exact: true }).waitFor();
+  assert.equal(await f.page.getByRole('button', { name: '新建原稿', exact: true }).count(), 0);
+  assert.equal(await f.page.getByRole('button', { name: '确认人工审核', exact: true }).count(), 0);
+  assert.ok(f.calls.some(call => call.path.endsWith('/handoff')));
+  f.assertHealthy();
+});
+
+test('task-list-service-failure-is-visible-and-retry-recovers', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { loggedIn: true, seeded: true });
+  // 从已保存的导航恢复到任务页，覆盖刷新恢复后的首次加载失败。
+  await f.page.addInitScript(({ workspaceId }) => {
+    localStorage.setItem('matrixark-navigation:owner-fixture', JSON.stringify({ workspaceId, locations: { [workspaceId]: { section: 'tasks', itemId: 'task-fixture' } } }));
+  }, { workspaceId });
+  f.failTaskList(true);
+  await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await f.page.getByText('回归模拟：任务服务暂时不可用', { exact: true }).waitFor();
+  f.failTaskList(false);
+  await f.page.getByRole('button', { name: '重试加载', exact: true }).click();
+  await f.page.getByRole('heading', { name: '回填发布结果', exact: true }).waitFor();
+  f.assertHealthy();
+});
+
+test('unassigned-operator-does-not-request-sensitive-task-materials', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { role: 'operator', loggedIn: true, seeded: true, assigned: false });
+  await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await f.page.getByRole('heading', { name: '任务分工', exact: true }).waitFor();
+  assert.equal(await f.page.getByRole('heading', { name: '已审交接包', exact: true }).count(), 0);
+  assert.equal(await f.page.getByRole('heading', { name: '回填发布结果', exact: true }).count(), 0);
+  assert.equal(f.calls.filter(call => /\/(handoff|browser|evidence)$/.test(call.path)).length, 0);
+  f.assertHealthy();
+});
