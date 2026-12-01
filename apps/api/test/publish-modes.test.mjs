@@ -87,7 +87,10 @@ test('密码账号虽未在线核验，仍可按人工交接排期（与账号�
 test('浏览器推荐依赖本机已核验 Profile；OAuth openid 不能冒充 UID', async () => {
   const { service, tx, calls, setBrowser } = setup();
   const browser = { ...account, channelKind: 'manual', accessMethod: 'cookie', externalId: 'bili-web-uid:123' };
-  assert.equal((await service.publishOptions(tx, browser, variant, now, false)).recommended, 'local_browser');
+  assert.equal((await service.publishOptions(tx, browser, variant, now, false)).recommended, 'browser_auto');
+  const ai = { ...variant, approval: { source: 'policy' } };
+  assert.equal((await service.publishOptions(tx, browser, ai, now, false)).recommended, 'local_browser');
+  await assert.rejects(() => service.requireReady(tx, browser, ai, now, false, 'browser_auto'), /人工最终发布/);
   // 预检只关心该账号是否有已核验 Profile，不限制当前打开的是哪个账号的窗口。
   assert.deepEqual(calls[0], ['workspace', 'account', '123', { allowSwitch: true }]);
   setBrowser(false);

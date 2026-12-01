@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Injectable, Logger } from '@nestjs/common';
 import { AccountRiskService } from '../accounts/account-risk.service';
+import { AutomationService } from '../automation/automation.service';
 import { config } from '../config';
 import { TopicCollector } from '../content/topic-collector.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -23,6 +24,7 @@ export class WorkerRunnerService {
     private readonly accountRisks: AccountRiskService,
     private readonly heartbeats: WorkerHeartbeatService,
     private readonly monitor: WorkerMonitorService,
+    private readonly automation: AutomationService,
   ) {}
 
   private async loop(
@@ -61,8 +63,9 @@ export class WorkerRunnerService {
       this.logger.warn(`初始心跳写入失败: ${error instanceof Error ? error.message : String(error)}`);
     });
 
+    let drainingBeat: Promise<unknown> = Promise.resolve();
     const onAbort = () => {
-      void this.heartbeats.beat('draining').catch(() => undefined);
+      drainingBeat = this.heartbeats.beat('draining').catch(() => undefined);
     };
     signal.addEventListener('abort', onAbort, { once: true });
 
@@ -105,6 +108,13 @@ export class WorkerRunnerService {
         ),
         this.loop(
           signal,
+          'automation',
+          () => this.automation.runDue(signal),
+          '自动内容计划执行失败，下轮检查',
+          15_000,
+        ),
+        this.loop(
+          signal,
           'accountRisks',
           () => this.accountRisks.scanDueAccountHealth(),
           '账号健康体检轮询失败，下轮重试',
@@ -127,6 +137,8 @@ export class WorkerRunnerService {
       ]);
     } finally {
       signal.removeEventListener('abort', onAbort);
+      // 等退出中的心跳落库再写 stopped，否则两次写入并发时可能留下“退出中”的过期记录。
+      await drainingBeat;
       await this.heartbeats.beat('stopped', 0).catch(() => undefined);
     }
   }

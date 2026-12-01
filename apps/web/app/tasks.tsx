@@ -182,7 +182,8 @@ function TaskOperationForm({ mode, path, task, saved, action }: {
   mode: Exclude<TaskOperation, 'correct'>; path: string; task: TaskDetail; saved: () => void; action: ReturnType<typeof useAction>;
 }) {
   const evidence = useTaskEvidence(path);
-  const [outcome, setOutcome] = useState<VerifyOutcome>(task.status === 'failed' ? 'not_received' : 'unresolved');
+  const browserSubmission = task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status);
+  const [outcome, setOutcome] = useState<VerifyOutcome>(browserSubmission ? 'published' : task.status === 'failed' ? 'not_received' : 'unresolved');
   const needsTime = mode === 'schedule' || mode === 'resume' || mode === 'retry';
   const time = new Date(mode === 'schedule' && new Date(task.scheduledAt).getTime() > Date.now()
     ? task.scheduledAt : Date.now() + 5 * 60_000);
@@ -228,9 +229,10 @@ function TaskOperationForm({ mode, path, task, saved, action }: {
           {task.status === 'unknown' && <>
             <option value="unresolved">仍无法确认</option>
             {task.executionChannel === 'official' && <option value="accepted">平台已受理</option>}
-            <option value="published">确认已发布</option>
           </>}
-          <option value="not_received">{task.executionChannel === 'official' ? '确认平台未受理' : '确认未发布'}</option>
+          {(task.status === 'unknown' || browserSubmission) && <option value="published">确认已发布</option>}
+          {!browserSubmission && !(task.selectedMode === 'browser_auto' && task.result?.remoteId)
+            && <option value="not_received">{task.executionChannel === 'official' ? '确认平台未受理' : '确认未发布'}</option>}
         </select></label>
         {outcome === 'accepted' && <label>B 站文章 ID
           <input name="remoteId" required inputMode="numeric" pattern="[1-9][0-9]{0,19}" defaultValue={task.result?.remoteId ?? ''} />
@@ -260,7 +262,9 @@ function TaskActions({ task, path, role, executable, changed }: { task: TaskDeta
     if (task.status === 'scheduled' || task.status === 'paused' || (task.status === 'handed_off' && role === 'owner')) actions.push('cancel');
     if (task.status === 'verified') actions.push('retry');
   }
-  if (executable && (task.status === 'unknown' || task.status === 'failed')) actions.push('verify');
+  if (executable && (task.status === 'unknown'
+    || (task.status === 'failed' && !(task.selectedMode === 'browser_auto' && task.result?.remoteId))
+    || (task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status)))) actions.push('verify');
   if ((executable && task.status === 'failed') || (role === 'owner' && task.status === 'canceled')) actions.push('correct');
   if (actions.length === 0) return null;
   const active = mode && actions.includes(mode) ? mode : undefined;
@@ -291,6 +295,7 @@ function taskChannel(task: Pick<Task, 'executionChannel' | 'selectedMode' | 'sta
 
 function channelInfo(task: Pick<Task, 'executionChannel' | 'selectedMode' | 'isSandbox' | 'status' | 'account'>) {
   const channel = taskChannel(task);
+  if (task.selectedMode === 'browser_auto') return { label: '浏览器自动投稿', tone: 'violet' as const };
   if (task.selectedMode === 'local_browser') return { label: '本地浏览器辅助', tone: 'amber' as const };
   if (task.isSandbox || channel === 'sandbox') return { label: '沙箱演示', tone: 'gray' as const };
   if (channel === 'official') return { label: '官方自动投稿', tone: 'violet' as const };
@@ -310,7 +315,8 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
   const [browserResult, setBrowserResult] = useState<BrowserOpenResult | null>(null);
   const task = detail.data;
   const recordable = Boolean(task && canExecuteTask(task, userId, role));
-  const isLocalBrowserHandoff = Boolean(task?.selectedMode === 'local_browser' && task?.status === 'handed_off' && !trial && recordable);
+  const isLocalBrowserHandoff = Boolean((task?.selectedMode === 'local_browser' || task?.selectedMode === 'browser_auto')
+    && task.status === 'handed_off' && !trial && recordable);
   const browserStatus = useResource<BrowserTaskStatus>(isLocalBrowserHandoff ? path + '/browser' : null, 2_500);
   // 只拦截后端认定为「仅 UID 历史账号」的 B 站人工任务；扫码 / Cookie 接入的 B 站账号可以正常交接与回填。
   const blockedHandoff = task?.status === 'handed_off' && task.account.platform === 'bilibili'
@@ -325,7 +331,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
   const resultUrl = externalUrl(result?.remoteUrl ?? null);
   const channel = taskChannel(task);
   const channelMeta = channelInfo(task);
-  const automated = channel === 'official' || channel === 'sandbox';
+  const automated = channel === 'official' || channel === 'sandbox' || task.selectedMode === 'browser_auto';
   function actorName(actorId: string | null) {
     return actorId ? people.get(actorId) ?? '工作室成员' : '系统';
   }
@@ -369,10 +375,17 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
         <div><dt>版本规格</dt><dd>V{task.variant.version} · {publishPlatformLabel(task.variant.platform, Boolean(task.variant.videoAssetId))}</dd></div>
       </dl>
       {(task.status === 'scheduled' || task.status === 'dispatching') && <div className="sub-empty">
-        <Clock3 size={19} aria-hidden="true" /><p>{automated
-          ? '到计划时间后，系统将提交已审版本，并查询平台回执。'
-          : '到计划时间后，系统将生成已审交接包。'}</p>
+        <Clock3 size={19} aria-hidden="true" /><p>{task.selectedMode === 'browser_auto'
+          ? '到计划时间后，系统将通过本机浏览器自动填写并提交已审版本；提交成功后仍需核对平台审核与发布状态。'
+          : automated ? '到计划时间后，系统将提交已审版本，并查询平台回执。'
+            : '到计划时间后，系统将生成已审交接包。'}</p>
       </div>}
+      {task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status) && <p className="feedback" role="status">
+        投稿已提交，尚未确认发布。系统不会自动查询后续审核状态；请到平台核对，确认作品已发布后在下方「核对发布结果」保存作品链接或截图。
+      </p>}
+      {task.selectedMode === 'browser_auto' && task.status === 'handed_off' && <p className="feedback" role="status">
+        自动投稿在提交前转为人工处理；请核对浏览器中的提示，完成验证后人工确认投稿并回填结果。
+      </p>}
       <Feedback error={handoff.error} />
       {task.status === 'handed_off' && <Feedback error={browserAction.error} />}
       {task.status === 'handed_off' && browserAction.notice && <p className="feedback" role="status">{browserAction.notice}</p>}
@@ -381,7 +394,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
         {handoff.data.profileUrl && <a className="button compact" href={handoff.data.profileUrl} target="_blank" rel="noreferrer">
           <ExternalLink size={15} aria-hidden="true" />核对{platformLabel[task.variant.platform]}账号主页
         </a>}
-        {task.selectedMode === 'local_browser' && recordable ? <>
+        {isLocalBrowserHandoff ? <>
           <button type="button" className="button primary compact" disabled={browserAction.busy}
             onClick={() => void browserAction.run(async () => {
               const result = await post<BrowserOpenResult>(path + '/browser', { switchAccount: true });
@@ -440,7 +453,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
         <div className="section-line"><h3><ClipboardCheck size={17} aria-hidden="true" />发布回执</h3><TaskBadge status={result.state} /></div>
         <p className="muted small">{actorName(result.recordedById)} · {formatTime(result.recordedAt)}</p>
         {result.note && <p className="content-text">{result.note}</p>}
-        {result.remoteId && automated && <p className="muted small">文章 ID {result.remoteId}</p>}
+        {result.remoteId && automated && <p className="muted small">作品 ID {result.remoteId}</p>}
         {result.platformPublishedAt && <p className="muted small">发表时间 {formatTime(result.platformPublishedAt)}</p>}
         <div className="actions">
           {resultUrl && !task.isSandbox && !trial && <a href={resultUrl} target="_blank" rel="noreferrer" className="button compact"><ExternalLink size={15} aria-hidden="true" />打开作品</a>}
@@ -454,7 +467,12 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
         <h3><Send size={17} aria-hidden="true" />{trial ? '飞书提醒演练' : '飞书提醒'}</h3>
         <dl className="task-meta">
           {task.notificationDeliveries.map((delivery) => <div key={delivery.id}>
-            <dt>{delivery.kind === 'assignment_changed' ? '任务分工提醒' : delivery.kind === 'handoff_ready' ? '交接提醒' : trial ? '2 分钟未回填提醒' : '4 小时未回填提醒'}</dt>
+            <dt>{delivery.kind === 'assignment_changed' ? '任务分工提醒'
+              : delivery.kind === 'handoff_ready' ? '交接提醒'
+                : delivery.kind === 'publish_succeeded' ? '自动投稿结果提醒（已提交）'
+                  : delivery.kind === 'publish_failed' ? '自动投稿失败提醒'
+                    : delivery.kind === 'publish_unknown' ? '自动投稿待核实提醒'
+                      : trial ? '2 分钟未回填提醒' : '4 小时未回填提醒'}</dt>
             <dd>{trial && delivery.status === 'sent' ? '已模拟投递' : deliveryLabels[delivery.status]} · {delivery.status === 'sent'
               ? formatTime(delivery.sentAt ?? delivery.scheduledAt)
               : delivery.status === 'pending'
@@ -538,8 +556,8 @@ export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSu
   }, [items, keyword, platformFilter]);
 
   const pendingBrowserTasks = useMemo(() => {
-    return filteredItems.filter((task) => task.selectedMode === 'local_browser' && task.status === 'handed_off'
-      && canExecuteTask(task, currentUserId, role));
+    return filteredItems.filter((task) => (task.selectedMode === 'local_browser' || task.selectedMode === 'browser_auto')
+      && task.status === 'handed_off' && canExecuteTask(task, currentUserId, role));
   }, [filteredItems, currentUserId, role]);
 
   const narrowing = Boolean(keyword.trim()) || platformFilter !== 'all' || assignmentFilter !== 'all';

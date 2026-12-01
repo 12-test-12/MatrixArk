@@ -129,7 +129,7 @@ export function AccountMoreMenu({ accountName, items }: { accountName: string; i
       id={triggerId}
       type="button"
       className="icon-button account-more-trigger"
-      {...({ popovertarget: menuId } as any)}
+      popoverTarget={menuId}
       aria-haspopup="menu"
       aria-expanded={open}
       aria-controls={menuId}
@@ -140,7 +140,7 @@ export function AccountMoreMenu({ accountName, items }: { accountName: string; i
     >
       <MoreHorizontal size={15} aria-hidden="true" />
     </button>
-    <div ref={popoverRef} id={menuId} {...({ popover: 'auto' } as any)} className="account-more-popover">
+    <div ref={popoverRef} id={menuId} popover="auto" className="account-more-popover">
       <div
         ref={menuRef}
         {...({ focusgroup: 'menu nomemory' } as any)}

@@ -82,6 +82,9 @@ enum NotificationKind {
   assignment_changed
   handoff_ready
   overdue_reminder
+  publish_succeeded
+  publish_failed
+  publish_unknown
 }
 
 enum NotificationStatus {
@@ -160,6 +163,7 @@ model User {
   riskEvents           AccountRiskEvent[]    @relation("RiskEventActor")
   resolvedRiskEvents   AccountRiskEvent[]    @relation("RiskEventResolver")
   bilibiliQrTickets    BilibiliQrTicket[]
+  automationPlans      AutomationPlan[]
 }
 
 model Session {
@@ -199,6 +203,7 @@ model Workspace {
   matrixGroups           MatrixGroup[]
   accountRiskEvents      AccountRiskEvent[]
   bilibiliQrTickets      BilibiliQrTicket[]
+  automationPlans        AutomationPlan[]
 }
 
 model Membership {
@@ -265,6 +270,7 @@ model TopicSource {
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   matches   TopicMatch[]
+  automationPlans AutomationPlan[]
 
   @@unique([workspaceId, provider, target, keyword])
   @@unique([workspaceId, id])
@@ -295,6 +301,7 @@ model TopicWork {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   matches   TopicMatch[]
   analyses  TopicAiAnalysis[]
+  automationRuns AutomationRun[]
 
   @@unique([workspaceId, platform, externalId])
   @@unique([workspaceId, id])
@@ -427,6 +434,8 @@ model Approval {
   approvedAt   DateTime @default(now()) @db.Timestamptz(3)
   note         String?
   snapshotHash String?  @db.Char(64)
+  source       String   @default("human")
+  policy       Json?
 
   variant    Variant @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   approvedBy User    @relation(fields: [approvedById], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -568,6 +577,7 @@ model PublishTask {
   canceledAt         DateTime?    @db.Timestamptz(3)
   canceledById       String?
   cancelReason       String?
+  requiresHumanPublish Boolean @default(false)
 
   workspace              Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   variant                Variant                @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -819,4 +829,73 @@ model BilibiliQrTicket {
 
   @@index([workspaceId, userId, createdAt(sort: Desc)])
   @@index([expiresAt])
+}
+
+model AutomationPlan {
+  id              String   @id @default(uuid())
+  workspaceId     String
+  createdById     String
+  enabledById     String?
+  sourceId        String
+  name            String
+  goal            String
+  accountIds      String[]
+  dailyLimit      Int      @default(3)
+  intervalMinutes Int      @default(120)
+  blockedWords    String[] @default([])
+  mode            String   @default("manual_handoff")
+  enabled         Boolean  @default(false)
+  budgetDate      String   @default("")
+  callsToday      Int      @default(0)
+  nextRunAt       DateTime @default(now()) @db.Timestamptz(3)
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  source TopicSource @relation(fields: [workspaceId, sourceId], references: [workspaceId, id], onDelete: Restrict)
+  runs AutomationRun[]
+
+  @@unique([workspaceId, id])
+  @@index([enabled, nextRunAt])
+}
+
+model AutomationRun {
+  id            String   @id @default(uuid())
+  workspaceId   String
+  planId        String
+  workId        String
+  status        String   @default("queued")
+  stage         String   @default("generate")
+  attempts      Int      @default(0)
+  leaseId       String?  @db.Uuid
+  leaseUntil    DateTime? @db.Timestamptz(3)
+  nextAttemptAt DateTime @default(now()) @db.Timestamptz(3)
+  lastError     String?
+  manuscriptId  String?
+  variantId     String?
+  taskIds       String[] @default([])
+  policySnapshot Json
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+
+  plan AutomationPlan @relation(fields: [workspaceId, planId], references: [workspaceId, id], onDelete: Restrict)
+  work TopicWork @relation(fields: [workspaceId, workId], references: [workspaceId, id], onDelete: Restrict)
+  steps AutomationStep[]
+
+  @@unique([planId, workId])
+  @@index([status, nextAttemptAt])
+}
+
+model AutomationStep {
+  id          String   @id @default(uuid())
+  runId       String
+  key         String
+  status      String
+  output      Json
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  completedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  run AutomationRun @relation(fields: [runId], references: [id], onDelete: Restrict)
+
+  @@unique([runId, key])
 }

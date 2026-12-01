@@ -3737,12 +3737,6 @@ textarea {
   .draft-preview { position: sticky; top: 14px; }
 }
 
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 180ms;
-  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-}
-
 /* Tactile button & icon micro-interactions */
 .kpi-dot {
   transition: transform var(--transition-fast);

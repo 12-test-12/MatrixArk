@@ -5,6 +5,8 @@ import type { ChannelAccount, ChannelKind, Platform, Prisma } from '@prisma/clie
 import { resolveAccountCapabilities } from '../../accounts/account-capabilities';
 import { extractBilibiliUid, isUnverifiedBilibiliAccount } from '../../accounts/publish-account';
 import { LocalBrowserProfiles } from '../../accounts/local-browser-profiles';
+import { StorageService } from '../../content/storage.service';
+import { browserDraft } from '../application/browser-draft';
 import { PrismaService } from '../../prisma/prisma.service';
 import { config } from '../../config';
 import { type AutomaticClaim, bilibiliAuthorizationRequired, type PublishableVariant, publishVariant } from '../domain/task-policy';
@@ -20,6 +22,7 @@ export class TaskPlatformService {
     private readonly adapters: AdapterRegistry,
     @Inject(PUBLISHING_PLATFORMS) platforms: readonly PublishingPlatform[],
     @Optional() private readonly profiles?: LocalBrowserProfiles,
+    @Optional() private readonly storage?: StorageService,
   ) {
     for (const platform of platforms) {
       if (this.platforms.has(platform.platform)) throw new Error(`发布平台重复注册：${platform.platform}`);
@@ -47,7 +50,7 @@ export class TaskPlatformService {
     return {
       ...(!config.trialAvailable && { workspace: { trialOwnerId: null } }),
       OR: [
-        { selectedMode: { in: ['manual_handoff', 'local_browser'] }, OR: [{ executionChannel: null }, { executionChannel: 'manual' }] },
+        { selectedMode: { in: ['manual_handoff', 'local_browser', 'browser_auto'] }, OR: [{ executionChannel: null }, { executionChannel: 'manual' }] },
         { account: { channelKind: 'manual' }, executionChannel: { in: ['manual'] } },
         { account: { channelKind: 'manual' }, executionChannel: null },
         ...[...this.platforms.values()].flatMap(platform => platform.dispatchScope()),
@@ -84,24 +87,39 @@ export class TaskPlatformService {
     this.platform(platform).validateRemoteId(remoteId);
   }
 
+  /** 浏览器辅助与浏览器自动投稿都要求已核验的 B 站人工账号。 */
+  private browserAccount(account: ChannelAccount) {
+    return account.platform === 'bilibili' && account.channelKind === 'manual' && Boolean(extractBilibiliUid(account.externalId));
+  }
+
   channelFor(account: ChannelAccount, now: Date, trial: boolean, mode?: string | null): ChannelKind | undefined {
     const capabilities = resolveAccountCapabilities(account, now, trial);
     if (!mode) return capabilities.channel;
     if (mode === 'official_api') return capabilities.channel === 'official' ? 'official' : undefined;
     if (mode === 'sandbox') return capabilities.channel === 'sandbox' ? 'sandbox' : undefined;
-    if (!['manual_handoff', 'local_browser'].includes(mode) || !capabilities.availableForHandoff || trial) return;
-    if (mode === 'local_browser' && (account.platform !== 'bilibili' || account.channelKind !== 'manual'
-      || !extractBilibiliUid(account.externalId))) return;
+    if (!['manual_handoff', 'local_browser', 'browser_auto'].includes(mode) || !capabilities.availableForHandoff || trial) return;
+    if (mode !== 'manual_handoff' && !this.browserAccount(account)) return;
     return 'manual';
   }
 
   requireAvailableAccount(account: ChannelAccount, variant: PublishableVariant, now: Date, trial: boolean, mode?: string | null) {
+    if (variant.approval?.source === 'policy' && !['manual_handoff', 'local_browser'].includes(mode ?? '')) {
+      throw new ConflictException('策略放行的内容必须由人工最终发布，请选择人工交接或浏览器辅助');
+    }
+    if (mode === 'browser_auto' && ([...variant.title.trim()].length > (variant.videoAssetId ? 80 : 40)
+      || (variant.videoAssetId && [...variant.body.trim()].length > 2000))) {
+      throw new ConflictException('已审内容超过浏览器投稿页长度限制，请调整后重新审核，或选择人工发布');
+    }
+    if (mode === 'browser_auto' && !variant.videoAssetId && variant.assets.length > 0) {
+      throw new ConflictException('专栏正文图片目前需要人工插入，请选择浏览器辅助或人工交接');
+    }
     if (isUnverifiedBilibiliAccount(account)) throw new ConflictException(bilibiliAuthorizationRequired);
     if (!account.externalId || !account.authCheckedAt) throw new ConflictException(`账号「${account.displayName}」尚未通过平台身份核验`);
     if (account.archivedAt) throw new ConflictException('账号已归档，请先恢复账号');
     if (account.rateLimitedUntil && account.rateLimitedUntil > now) throw new ConflictException('账号处于平台限流期，请等待限流结束');
-    if (mode === 'local_browser' && (account.platform !== 'bilibili' || account.channelKind !== 'manual'
-      || !extractBilibiliUid(account.externalId))) throw new ConflictException('浏览器辅助需要已核验的 B 站 UID 账号；OAuth openid 暂不能关联浏览器');
+    if (['local_browser', 'browser_auto'].includes(mode ?? '') && !this.browserAccount(account)) {
+      throw new ConflictException('浏览器辅助需要已核验的 B 站 UID 账号；OAuth openid 暂不能关联浏览器');
+    }
     if (mode === 'official_api') {
       if (account.channelKind !== 'official') throw new ConflictException('该账号尚未连接官方 OAuth 授权');
       if (!this.supportsContent(account.platform, 'official', variant)) throw new ConflictException('当前官方 Adapter 未实现视频投稿，请选择浏览器辅助或人工交接');
@@ -131,7 +149,7 @@ export class TaskPlatformService {
     const channel = this.requireAvailableAccount(account, variant, now, trial, mode);
     // 旧客户端继续由 Worker 检查应用；显式选择方式时在创建前完成预检。
     if (mode) await this.requireApplication(tx, account, channel);
-    if (mode === 'local_browser') {
+    if (mode === 'local_browser' || mode === 'browser_auto') {
       if (!this.profiles) throw new ConflictException('本地浏览器未启用');
       // 预检只看“该账号有已核验 Profile”，不限制当前开着哪个账号的窗口；真正打开时才决定是否切换。
       await this.profiles.requireVerified(account.workspaceId, account.id, extractBilibiliUid(account.externalId)!,
@@ -175,6 +193,12 @@ export class TaskPlatformService {
   }
 
   async createExecution({ task, variant, account, channel, trial }: AutomaticClaim, beforeSubmit: NonNullable<PublishInput['beforeSubmit']>) {
+    if (task.requiresHumanPublish || variant.approval?.source === 'policy') {
+      throw new ConflictException('此任务必须由人工最终发布，禁止自动投稿');
+    }
+    if (channel === 'manual' && task.selectedMode === 'browser_auto') {
+      throw new ConflictException('浏览器自动投稿由本地浏览器执行，不经过通道适配器');
+    }
     const platform = channel === 'official' ? this.platform(account.platform) : undefined;
     const options = await platform?.options(this.prisma, account).catch(() => undefined);
     const adapter = this.adapters.resolve(account.platform, channel, { ...options, trial, forceSandbox: trial });
@@ -185,6 +209,46 @@ export class TaskPlatformService {
       beforeSubmit,
     };
     return { adapter, input };
+  }
+
+  /**
+   * 浏览器自动投稿：本机已登录的浏览器完成预填、点击发布并回传作品号。
+   * 只在点击前失败时返回 failed；点击后出任何异常都按 unknown 交给人工核对，绝不自动重试。
+   */
+  async publishViaBrowser(claim: AutomaticClaim, beforeSubmit: () => Promise<boolean>): Promise<PublishReceipt> {
+    const { task, variant, account } = claim;
+    if (!this.profiles || !this.storage) return { status: 'failed', message: '本机未启用浏览器辅助，无法自动投稿' };
+    if (task.requiresHumanPublish || variant.approval?.source === 'policy') {
+      return { status: 'failed', message: '策略放行的内容必须由人工最终发布，禁止自动投稿' };
+    }
+    const uid = extractBilibiliUid(account.externalId);
+    if (!this.browserAccount(account) || !uid) {
+      return { status: 'failed', message: '浏览器自动投稿需要已核验的 B 站 UID 账号' };
+    }
+    let ownedSessionId: string | undefined;
+    let publishing = false;
+    try {
+      const draft = await browserDraft(this.prisma, this.storage, account.workspaceId, variant.id, task.id);
+      const session = await this.profiles.requireVerified(account.workspaceId, account.id, uid);
+      if (session.opened) return { status: 'failed', message: '账号浏览器正在人工使用，请关闭窗口后重新排期' };
+      await this.profiles.open(account.workspaceId, account.id, uid, session.id);
+      ownedSessionId = session.id;
+      const checked = await this.profiles.check(account.workspaceId, session.id, async (identity, current) => {
+        if (identity.uid !== uid || current.accountId !== account.id) throw new ConflictException('本地浏览器账号与任务账号不一致');
+        return account.id;
+      });
+      if (checked.status !== 'verified') return { status: 'failed', message: '本地浏览器登录已失效，请重新核验 UID' };
+      publishing = true;
+      const result = await this.profiles.publishDraft(account.workspaceId, session.id, draft, { beforeSubmit });
+      return { ...result, raw: { browserAuto: true } };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return publishing
+        ? { status: 'unknown', message: `浏览器自动投稿中断（${message}），请到创作中心核对是否已生成稿件` }
+        : { status: 'failed', message: `浏览器自动投稿未开始：${message}` };
+    } finally {
+      if (ownedSessionId) await this.profiles.close(account.workspaceId, ownedSessionId).catch(() => undefined);
+    }
   }
 
   async preflight(adapter: ChannelAdapter, input: PublishInput, claim: AutomaticClaim) {

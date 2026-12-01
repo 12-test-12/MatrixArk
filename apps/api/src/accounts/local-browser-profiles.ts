@@ -6,10 +6,15 @@ import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { z } from 'zod';
 
 import {
+  BILIBILI_ARTICLE_EDIT_URL,
+  BILIBILI_VIDEO_UPLOAD_URL,
   extractBilibiliPublishedWork,
   prefillBilibiliDraft,
+  publishBilibiliDraft,
   type BilibiliBrowserDraft,
   type BrowserDraftPrefillResult,
+  type BrowserPublishOptions,
+  type BrowserPublishResult,
   type BrowserPublishedCapture,
 } from './bilibili-browser-prefill';
 
@@ -236,37 +241,41 @@ export class LocalBrowserProfiles {
           throw new ConflictException('本机已有浏览器会话正在使用，请先关闭它再打开其他账号');
         }
       }
-      const session: LocalBrowserSession = id ? await this.get(workspaceId, id) : {
-        id: randomUUID(), accountId, expectedUid, verifiedUid: null, status: 'unverified', lastCheckedAt: null,
-      };
-      await this.directory(workspaceId, undefined, true);
-      const token = await this.acquireLock();
-      let context: BrowserContext | undefined;
-      let active: ActiveBrowser | undefined;
-      try {
-        const directory = await this.directory(workspaceId, session.id, true);
-        const profile = join(directory, 'profile');
-        await mkdir(profile, { recursive: true, mode: 0o700 });
-        if (!samePath(await realpath(profile), profile)) throw new ConflictException('本地 Profile 目录不安全');
-        await this.save(workspaceId, session);
-        context = await this.launch(profile);
-        active = { workspaceId, id: session.id, context, token };
-        const launched = active;
-        this.active = active;
-        context.on('close', () => {
-          void this.release(launched).catch(() => undefined);
-        });
-        const page = context.pages()[0] ?? await context.newPage();
-        await page.goto('https://passport.bilibili.com/login', { waitUntil: 'domcontentloaded', timeout: 15_000 });
-        return { ...session, opened: true };
-      } catch (error) {
-        if (context) await context.close().catch(() => undefined);
-        if (active) await this.release(active);
-        else await this.releaseLock(token);
-        if (error instanceof ConflictException) throw error;
-        throw new BadGatewayException('无法打开 B 站登录浏览器，请确认本机已安装所选 Edge / Chrome，并检查网络后重试');
-      }
+      return this.openInner(workspaceId, accountId, expectedUid, id);
     });
+  }
+
+  private async openInner(workspaceId: string, accountId: string | null, expectedUid: string | null, id?: string) {
+    const session: LocalBrowserSession = id ? await this.get(workspaceId, id) : {
+      id: randomUUID(), accountId, expectedUid, verifiedUid: null, status: 'unverified', lastCheckedAt: null,
+    };
+    await this.directory(workspaceId, undefined, true);
+    const token = await this.acquireLock();
+    let context: BrowserContext | undefined;
+    let active: ActiveBrowser | undefined;
+    try {
+      const directory = await this.directory(workspaceId, session.id, true);
+      const profile = join(directory, 'profile');
+      await mkdir(profile, { recursive: true, mode: 0o700 });
+      if (!samePath(await realpath(profile), profile)) throw new ConflictException('本地 Profile 目录不安全');
+      await this.save(workspaceId, session);
+      context = await this.launch(profile);
+      active = { workspaceId, id: session.id, context, token };
+      const launched = active;
+      this.active = active;
+      context.on('close', () => {
+        void this.release(launched).catch(() => undefined);
+      });
+      const page = context.pages()[0] ?? await context.newPage();
+      await page.goto('https://passport.bilibili.com/login', { waitUntil: 'domcontentloaded', timeout: 15_000 });
+      return { ...session, opened: true };
+    } catch (error) {
+      if (context) await context.close().catch(() => undefined);
+      if (active) await this.release(active);
+      else await this.releaseLock(token);
+      if (error instanceof ConflictException) throw error;
+      throw new BadGatewayException('无法打开 B 站登录浏览器，请确认本机已安装所选 Edge / Chrome，并检查网络后重试');
+    }
   }
 
   async check(workspaceId: string, id: string,
@@ -334,6 +343,43 @@ export class LocalBrowserProfiles {
       active.activeTask.targetUrl = result.targetUrl;
       active.activeTask.filled = result.filled;
       active.activeTask.manualSteps = result.manualSteps;
+      return result;
+    });
+  }
+
+  async publishDraft(workspaceId: string, id: string, draft: BilibiliBrowserDraft,
+    options: BrowserPublishOptions = {}): Promise<BrowserPublishResult> {
+    return this.operation(async () => {
+      const active = this.active;
+      if (!active || active.workspaceId !== workspaceId || active.id !== id) {
+        throw new ConflictException('请先打开该账号的浏览器，再自动投稿');
+      }
+      active.activeTask = { taskId: draft.taskId, targetUrl: '', filled: [], manualSteps: [] };
+      this.attachCaptureWatcher(active);
+      const page = active.context.pages()[0] ?? await active.context.newPage();
+      const result = await publishBilibiliDraft(page, draft, { ...options, beforeSubmit: async () => {
+        const session = await this.get(workspaceId, id);
+        const response = await active.context.request.get('https://api.bilibili.com/x/web-interface/nav', {
+          timeout: 10_000, maxRedirects: 0,
+        });
+        try {
+          const payload = await response.json();
+          if (!response.ok() || payload?.code !== 0 || !payload?.data?.isLogin
+            || !session.expectedUid || String(payload.data.mid) !== session.expectedUid) {
+            throw new ConflictException('点击前 UID 核验失败，未提交，请重新检查浏览器登录');
+          }
+        } finally { await response.dispose().catch(() => undefined); }
+        return options.beforeSubmit ? options.beforeSubmit() : true;
+      } });
+      active.activeTask.targetUrl = draft.kind === 'video' ? BILIBILI_VIDEO_UPLOAD_URL : BILIBILI_ARTICLE_EDIT_URL;
+      active.activeTask.manualSteps = result.message ? [result.message] : [];
+      // 平台回包里已拿到作品号时直接记为捕获，省得运营再从浏览器里抄。
+      if (result.remoteUrl && !active.activeTask.capture) {
+        const found = extractBilibiliPublishedWork(result.remoteUrl);
+        if (found) {
+          active.activeTask.capture = { taskId: draft.taskId, ...found, detectedAt: new Date().toISOString() };
+        }
+      }
       return result;
     });
   }

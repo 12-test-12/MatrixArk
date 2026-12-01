@@ -78,7 +78,10 @@ export type AccountOperationsSummary = {
     title: string | null;
   } | null;
 };
-export type Approval = { approvedAt: string; snapshotHash: string | null };
+export type Approval = {
+  approvedAt: string; snapshotHash: string | null; source?: 'human' | 'policy';
+  policy?: { version: string; planId: string; runId: string; enabledById: string; checks: string[] } | null;
+};
 export type Rejection = { id: string; reviewer?: { name: string } | null; reason: string; createdAt: string };
 export type Picture = { assetId: string; position: number; isCover: boolean };
 export type VideoAsset = { id: string; filename: string; size: number };
@@ -124,17 +127,19 @@ export type Task = {
   variant: Pick<Variant, 'id' | 'title' | 'platform' | 'version'> & { videoAssetId?: string | null };
   result: Result | null;
 };
-export type PublishMode = 'official_api' | 'local_browser' | 'manual_handoff' | 'sandbox';
+export type PublishMode = 'official_api' | 'local_browser' | 'browser_auto' | 'manual_handoff' | 'sandbox';
 export type WorkspaceMember = { id: string; role: Role; user: { id: string; name: string; email: string } };
 export const publishModeLabel: Record<PublishMode, string> = {
-  official_api: '官方 API', local_browser: '本地浏览器辅助', manual_handoff: '人工交接', sandbox: '沙箱模拟',
+  official_api: '官方 API', local_browser: '本地浏览器辅助', browser_auto: '浏览器自动投稿',
+  manual_handoff: '人工交接', sandbox: '沙箱模拟',
 };
 export type PublishOption = { accountId: string; variantId: string; recommended: PublishMode | null; existingTaskId?: string;
   existingTaskStatus?: TaskStatus; existingTaskMode?: PublishMode | null;
   modes: { mode: PublishMode; available: boolean; reason: string | null }[] };
 export type TaskDetail = Task & {
   notificationDeliveries?: {
-    id: string; kind: 'handoff_ready' | 'overdue_reminder' | 'assignment_changed'; status: 'pending' | 'sending' | 'sent' | 'failed' | 'skipped';
+    id: string; kind: 'handoff_ready' | 'overdue_reminder' | 'assignment_changed' | 'publish_succeeded' | 'publish_failed' | 'publish_unknown';
+    status: 'pending' | 'sending' | 'sent' | 'failed' | 'skipped';
     attempts: number; scheduledAt: string; sentAt: string | null; lastError: string | null;
   }[];
   events: { id: string; kind: string; toStatus: TaskStatus | null; actorId: string | null;

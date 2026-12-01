@@ -36,7 +36,10 @@ export class TaskLeaseService {
   async recoverExpiredClaims() {
     const now = await databaseTime(this.prisma);
     const expired = await this.prisma.publishTask.findMany({
-      where: { status: 'dispatching', executionChannel: { in: ['official', 'sandbox'] }, leaseExpiresAt: { lte: now } },
+      where: { status: 'dispatching', leaseExpiresAt: { lte: now }, OR: [
+        { executionChannel: { in: ['official', 'sandbox'] } },
+        { executionChannel: 'manual', selectedMode: 'browser_auto' },
+      ] },
       orderBy: { leaseExpiresAt: 'asc' },
       take: 50,
       select: { id: true, workspaceId: true },

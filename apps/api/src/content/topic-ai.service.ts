@@ -323,6 +323,27 @@ export class TopicAiService {
     };
   }
 
+  async generateJson(workspaceId: string, system: string, input: unknown) {
+    const setting = await this.db.topicAiSetting.findUnique({ where: { workspaceId } });
+    const provider = providerSchema.safeParse(setting?.provider);
+    if (!setting || !provider.success) throw new ConflictException('请由工作室负责人先配置 AI 模型');
+    let stored: ReturnType<typeof unpack>;
+    try { stored = unpack(workspaceId, provider.data, setting.keyCiphertext); }
+    catch { throw new ConflictException('模型密钥无法读取，请让负责人重新保存'); }
+    if (this.running.has(workspaceId)) throw new ConflictException('本工作室有 AI 请求正在运行，请稍后重试');
+    this.running.add(workspaceId);
+    try {
+      const connection: Connection = {
+        provider: provider.data, apiKey: stored.apiKey, endpoint: endpointFor(provider.data, stored.endpoint),
+        model: stored.model || defaultProviders[provider.data].defaultModel,
+      };
+      const reply = await completion(connection, [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(input) }]);
+      if (!reply.ok) throw new ConflictException(reply.message);
+      try { return { model: connection.model, data: extractJson(reply.content) }; }
+      catch { throw new ConflictException('模型返回的创作结果不是有效 JSON'); }
+    } finally { this.running.delete(workspaceId); }
+  }
+
   async history(workspaceId: string, id: string, userId: string) {
     await screenLegacyTopics(this.db, workspaceId);
     const work = await this.db.topicWork.findFirst({

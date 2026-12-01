@@ -9,6 +9,8 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r --parallel typecheck",
     "test": "pnpm -r --parallel test",
+    "test:browser": "node infra/ci/check-browser.mjs",
+    "platform:preflight": "node --env-file-if-exists=.env apps/api/scripts/check-platform-readiness.mjs",
     "dev:api": "pnpm db:generate && pnpm --filter @matrixark/adapters... build && pnpm --filter @matrixark/api dev",
     "dev:web": "pnpm --filter @matrixark/web dev",
     "dev:worker": "pnpm --filter @matrixark/api start:worker",

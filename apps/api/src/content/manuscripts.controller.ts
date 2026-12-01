@@ -183,6 +183,8 @@ export class ManuscriptsController {
             approvedAt: v.approval.approvedAt,
             note: v.approval.note,
             snapshotHash: v.approval.snapshotHash,
+            source: v.approval.source,
+            policy: v.approval.policy,
           }
           : null,
       })),

@@ -266,6 +266,20 @@ export class ContentService {
     return transaction ? generate(transaction) : this.prisma.$transaction(generate, { isolationLevel: 'ReadCommitted' });
   }
 
+  async generateModelDraft(tx: Prisma.TransactionClient, params: {
+    workspaceId: string; manuscriptId: string; userId: string; model: string; promptVersion: string;
+    title: string; body: string; tags: string[]; coverAssetId: string;
+  }) {
+    const manuscript = await this.lockManuscript(tx, params.workspaceId, params.manuscriptId);
+    const images = await this.manuscriptImages(tx, manuscript, [params.coverAssetId]);
+    if (images.length !== 1) throw new BadRequestException('封面必须来自同一原稿');
+    const version = await this.createVersion(tx, manuscript, 'bilibili', {
+      title: params.title, body: params.body, tags: params.tags, assetIds: [params.coverAssetId],
+      coverAssetId: params.coverAssetId, platformFields: {},
+    }, 'model', params.userId);
+    return tx.variant.update({ where: { id: version.id }, data: { modelName: params.model, promptVersion: params.promptVersion } });
+  }
+
   async replaceVideo(workspaceId: string, manuscriptId: string, userId: string,
     file: { storageKey: string; size: number; checksum: string; filename: string }) {
     return this.prisma.$transaction(async (tx) => {
@@ -329,7 +343,7 @@ export class ContentService {
     }
   }
 
-  async confirm(params: { variantId: string; workspaceId: string; userId: string; note?: string }, transaction?: Prisma.TransactionClient) {
+  async confirm(params: { variantId: string; workspaceId: string; userId: string; note?: string; policy?: Prisma.InputJsonObject }, transaction?: Prisma.TransactionClient) {
     const confirmIn = async (tx: Prisma.TransactionClient) => {
       const variant = await this.lockCurrentVariant(tx, params.workspaceId, params.variantId);
       await this.assertNotReturned(tx, variant.id);
@@ -357,6 +371,7 @@ export class ContentService {
           approvedById: params.userId,
           note: params.note,
           snapshotHash: variant.contentHash,
+          ...(params.policy && { source: 'policy', policy: params.policy }),
         }],
       });
       const approval = inserted ?? await tx.approval.findUniqueOrThrow({ where: { variantId: variant.id } });

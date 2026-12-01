@@ -22,16 +22,42 @@ export type BrowserPublishedCapture = {
   detectedAt: string;
 };
 
+/** 浏览器自动投稿的结果，结构对齐发布回执。 */
+export type BrowserPublishResult = {
+  status: 'submitted' | 'under_review' | 'published' | 'failed' | 'unknown';
+  remoteId?: string;
+  remoteUrl?: string;
+  message?: string;
+};
+
+export type BrowserPublishOptions = {
+  /** 点击前最后一次确认（租约是否仍有效）；返回 false 时不再提交。 */
+  beforeSubmit?: () => Promise<boolean>;
+  /** 视频上传等待上限，默认 15 分钟。 */
+  timeoutMs?: number;
+};
+
 type LocatorLike = {
   first(): LocatorLike;
   waitFor(options?: { state?: 'attached' | 'visible'; timeout?: number }): Promise<void>;
   fill(value: string, options?: { timeout?: number }): Promise<void>;
   press(key: string, options?: { timeout?: number }): Promise<void>;
   setInputFiles(files: string | string[], options?: { timeout?: number }): Promise<void>;
+  click?(options?: { timeout?: number }): Promise<void>;
+  innerText?(options?: { timeout?: number }): Promise<string>;
+  isVisible?(): Promise<boolean>;
+  getAttribute?(name: string): Promise<string | null>;
 };
 
 type FrameLike = {
   locator?(selector: string): LocatorLike;
+};
+
+type ResponseLike = {
+  url(): string;
+  request(): { method(): string };
+  status(): number;
+  json(): Promise<unknown>;
 };
 
 export type PrefillPageLike = {
@@ -39,6 +65,9 @@ export type PrefillPageLike = {
   locator?(selector: string): LocatorLike;
   frames?(): FrameLike[];
   waitForTimeout?(ms: number): Promise<void>;
+  url?(): string;
+  on?(event: 'response', handler: (response: ResponseLike) => void): unknown;
+  off?(event: 'response', handler: (response: ResponseLike) => void): unknown;
 };
 
 export const BILIBILI_VIDEO_UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame';
@@ -169,6 +198,18 @@ async function trySetFiles(roots: readonly FrameLike[], selectors: readonly stri
   }
 }
 
+const VIDEO_SUBMIT_SELECTORS = ['.submit-container .submit-add', 'span.submit-add',
+  "button:has-text('立即投稿')", "div[role='button']:has-text('立即投稿')"] as const;
+const ARTICLE_PUBLISH_SELECTORS = ['.submit-container .submit-add', 'span.submit-add',
+  "button:has-text('发布')", "div[role='button']:has-text('发布')"] as const;
+const UPLOAD_STATUS_SELECTORS = ['.upload-queue .file-item .file-item-content-status-text',
+  '.file-item-content-status-text', '.file-block-status-text'] as const;
+// 提交成功、页面校验失败、需要人工验证，三类文案互斥。
+const SUBMIT_SUCCESS_TEXT = ['稿件投递成功', '投稿成功', '已提交审核', '发布成功'] as const;
+const SUBMIT_FORM_ERRORS = ['请先上传封面', '请上传封面', '请选择分区', '请添加标签', '请填写标签',
+  '请选择创作声明', '请填写标题'] as const;
+const SUBMIT_VERIFY_TEXT = ['安全验证', '请完成验证', '拖动滑块', '极验', '验证码', '人机校验'] as const;
+
 const ARTICLE_TITLE_SELECTORS = ['textarea.title-input__inner', 'textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', '.article-title textarea'] as const;
 const ARTICLE_BODY_SELECTORS = ['.ProseMirror[contenteditable="true"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"]'] as const;
 const VIDEO_TITLE_SELECTORS = ['input[placeholder*="标题"]', 'input[placeholder*="清晰明了"]', '.video-title input', 'input[maxlength="80"]'] as const;
@@ -184,14 +225,15 @@ function topicSuffix(tags: readonly string[]): string {
  * 导航至 B 站创作中心对应投稿页，按最佳努力自动预填稿件字段与本地素材。
  * 绝不自动点击最终发布/提交按钮，也不绕过验证码或平台安全校验。
  */
-export async function prefillBilibiliDraft(page: PrefillPageLike, draft: BilibiliBrowserDraft): Promise<BrowserDraftPrefillResult> {
+export async function prefillBilibiliDraft(page: PrefillPageLike, draft: BilibiliBrowserDraft,
+  options: { submitHint?: boolean } = {}): Promise<BrowserDraftPrefillResult> {
   const targetUrl = draft.kind === 'video' ? BILIBILI_VIDEO_UPLOAD_URL : BILIBILI_ARTICLE_EDIT_URL;
   await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 15_000 });
   const filled: string[] = [];
   const manualSteps: string[] = [];
 
   if (typeof page.locator !== 'function') {
-    manualSteps.push('请在打开的投稿页面参考下方已审交接包完成填写并手动提交发布');
+    if (options.submitHint !== false) manualSteps.push('请在打开的投稿页面参考下方已审交接包完成填写并手动提交发布');
     return { targetUrl, filled, manualSteps };
   }
 
@@ -249,7 +291,7 @@ export async function prefillBilibiliDraft(page: PrefillPageLike, draft: Bilibil
       }
     }
 
-    manualSteps.push('请在浏览器中确认分区、等待视频转码与预览无误后，手动点击「立即投稿」');
+    if (options.submitHint !== false) manualSteps.push('请在浏览器中确认分区、等待视频转码与预览无误后，手动点击「立即投稿」');
     return { targetUrl, filled, manualSteps };
   }
 
@@ -274,7 +316,7 @@ export async function prefillBilibiliDraft(page: PrefillPageLike, draft: Bilibil
     if (topics) manualSteps.push('请在正文中输入 #话题# 添加标签');
   }
 
-  if (draft.summary?.trim()) {
+  if (draft.summary?.trim() && options.submitHint !== false) {
     manualSteps.push('新版专栏编辑器已取消「摘要」字段，平台自动截取正文开头，交接包中的摘要无需再填');
   }
 
@@ -282,6 +324,149 @@ export async function prefillBilibiliDraft(page: PrefillPageLike, draft: Bilibil
     manualSteps.push('专栏正文图片需在编辑器内插入：请从下方交接包下载图片后，在正文对应位置上传或粘贴');
   }
 
-  manualSteps.push('请在浏览器中核对专栏分类与排版、处理可能出现的安全验证后，手动点击「发布」');
+  if (options.submitHint !== false) manualSteps.push('请在浏览器中核对专栏分类与排版、处理可能出现的安全验证后，手动点击「发布」');
   return { targetUrl, filled, manualSteps };
+}
+
+async function visibleText(roots: readonly FrameLike[], keywords: readonly string[]): Promise<string | null> {
+  for (const root of roots) {
+    if (typeof root.locator !== 'function') continue;
+    try {
+      const body = root.locator('body').first();
+      if (!body.innerText) continue;
+      const text = await body.innerText({ timeout: 1_000 });
+      const hit = keywords.find((keyword) => text.includes(keyword));
+      if (hit) return hit;
+    } catch { /* frame 尚未就绪，继续找下一个 */ }
+  }
+  return null;
+}
+
+async function findClickable(roots: readonly FrameLike[], selectors: readonly string[]): Promise<LocatorLike | null> {
+  for (const selector of selectors) {
+    for (const root of roots) {
+      if (typeof root.locator !== 'function') continue;
+      try {
+        const first = root.locator(selector).first();
+        await first.waitFor({ state: 'visible', timeout: PROBE_TIMEOUT_MS });
+        const disabled = first.getAttribute ? await first.getAttribute('aria-disabled') : null;
+        if (disabled === 'true') continue;
+        return first;
+      } catch { /* 继续探测 */ }
+    }
+  }
+  return null;
+}
+
+async function waitForUploadDone(page: PrefillPageLike, timeoutMs: number): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const roots = rootsOf(page);
+    for (const root of roots) {
+      if (typeof root.locator !== 'function') continue;
+      for (const selector of UPLOAD_STATUS_SELECTORS) {
+        try {
+          const status = root.locator(selector).first();
+          if (!status.innerText) continue;
+          const text = (await status.innerText({ timeout: 800 })).trim();
+          if (!text) continue;
+          if (/上传失败|转码失败|文件损坏|格式不支持|超出大小限制/u.test(text)) return `上传失败：${text}`;
+          if ((text.includes('上传完成') || /complete/iu.test(text)) && !text.includes('上传中') && !text.includes('暂停')) return null;
+        } catch { /* 未出现，继续轮询 */ }
+      }
+    }
+    await page.waitForTimeout?.(1_500);
+  }
+  return '等待视频上传完成超时，请检查网络或视频大小';
+}
+
+/**
+ * 在已预填的投稿页点击最终发布，并按平台回包确认结果。
+ * 只用于用户本人的作品自动投稿；遇到人机验证立即放弃，绝不自动绕过。
+ */
+export async function publishBilibiliDraft(page: PrefillPageLike, draft: BilibiliBrowserDraft,
+  options: BrowserPublishOptions = {}): Promise<BrowserPublishResult> {
+  if (draft.kind === 'video' && !draft.videoPath) return { status: 'failed', message: '视频文件缺失，未提交' };
+  if ([...draft.title.trim()].length > (draft.kind === 'video' ? 80 : 40)
+    || (draft.kind === 'video' && [...draft.body.trim()].length > 2000)) {
+    return { status: 'failed', message: '已审内容超过浏览器投稿页长度限制，未截断或提交，请调整后重新审核' };
+  }
+  const prefill = await prefillBilibiliDraft(page, draft, { submitHint: false });
+  if (typeof page.locator !== 'function') return { status: 'failed', message: '投稿页无法操作，请人工发布' };
+  if (prefill.manualSteps.length) return { status: 'failed', message: `投稿内容未填完整，未提交：${prefill.manualSteps.join('；')}` };
+
+  if (draft.kind === 'video' && draft.videoPath) {
+    const uploadError = await waitForUploadDone(page, options.timeoutMs ?? 15 * 60_000);
+    if (uploadError) return { status: 'failed', message: uploadError };
+  }
+
+  let response: { code: number; message: string; remoteId?: string; remoteUrl?: string } | undefined;
+  const onResponse = (raw: ResponseLike) => {
+    if (!URL.canParse(raw.url())) return;
+    const url = new URL(raw.url());
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.bilibili.com')) return;
+    const endpoint = draft.kind === 'video' ? /^\/x\/vu\/web\/add(?:\/v\d+)?\/?$/u
+      : /^\/x\/article\/creative\/article\/submit\/?$/u;
+    if (!endpoint.test(url.pathname) || raw.request().method().toUpperCase() !== 'POST') return;
+    void raw.json().then((payload) => {
+      if (!payload || typeof payload !== 'object') return;
+      const body = payload as Record<string, unknown>;
+      const data = body.data && typeof body.data === 'object' ? body.data as Record<string, unknown> : {};
+      const bvid = typeof data.bvid === 'string' && /^BV[0-9A-Za-z]{6,32}$/.test(data.bvid) ? data.bvid : undefined;
+      const numericId = String(draft.kind === 'video' ? data.aid ?? data.id ?? '' : data.cvid ?? data.id ?? '');
+      const id = bvid ?? (/^[1-9]\d{0,19}$/u.test(numericId) ? numericId : undefined);
+      response = {
+        code: typeof body.code === 'number' ? body.code : -1,
+        message: typeof body.message === 'string' ? body.message : `code=${String(body.code)}`,
+        remoteId: id,
+        remoteUrl: bvid ? `https://www.bilibili.com/video/${bvid}`
+          : id ? draft.kind === 'video' ? `https://www.bilibili.com/video/av${id}` : `https://www.bilibili.com/read/cv${id}` : undefined,
+      };
+    }).catch(() => undefined);
+  };
+  page.on?.('response', onResponse);
+
+  try {
+    const selectors = draft.kind === 'video' ? VIDEO_SUBMIT_SELECTORS : ARTICLE_PUBLISH_SELECTORS;
+    let button = await findClickable(rootsOf(page), selectors);
+    for (let round = 0; !button && round < 30; round += 1) {
+      await page.waitForTimeout?.(1_000);
+      button = await findClickable(rootsOf(page), selectors);
+    }
+    if (!button || !button.click) return { status: 'failed', message: '未找到可用的发布按钮，请人工发布' };
+    const verifyBefore = await visibleText(rootsOf(page), SUBMIT_VERIFY_TEXT);
+    if (verifyBefore) return { status: 'failed', message: `平台要求安全验证（${verifyBefore}），未提交，请人工处理` };
+    const formBefore = await visibleText(rootsOf(page), SUBMIT_FORM_ERRORS);
+    if (formBefore) return { status: 'failed', message: `投稿页校验未通过，未提交：${formBefore}` };
+    if (options.beforeSubmit && !(await options.beforeSubmit())) {
+      return { status: 'failed', message: '领取已失效，未继续提交' };
+    }
+    try { await button.click({ timeout: 5_000 }); }
+    catch { return { status: 'unknown', message: '点击投稿时中断，请到创作中心核对是否已生成稿件' }; }
+
+    const deadline = Date.now() + 90_000;
+    while (Date.now() < deadline) {
+      if (response) {
+        if (response.code === 0) {
+          return { status: 'submitted', remoteId: response.remoteId, remoteUrl: response.remoteUrl,
+            message: response.remoteId ? 'B 站已受理投稿' : 'B 站已受理投稿，但未返回作品号，请到创作中心核对' };
+        }
+        // 平台已收到请求但拒绝：稿件可能已生成，禁止自动重试。
+        return { status: 'unknown', remoteId: response.remoteId,
+          message: `B 站返回拒绝（${response.message}），请先到创作中心核对是否已生成稿件` };
+      }
+      const roots = rootsOf(page);
+      if (await visibleText(roots, SUBMIT_SUCCESS_TEXT)) {
+        return { status: 'submitted', message: '页面提示投稿成功，请在创作中心核对作品号' };
+      }
+      const verify = await visibleText(roots, SUBMIT_VERIFY_TEXT);
+      if (verify) return { status: 'unknown', message: `平台要求安全验证（${verify}），已停止自动投稿，请人工完成` };
+      const formError = await visibleText(roots, SUBMIT_FORM_ERRORS);
+      if (formError) return { status: 'unknown', message: `点击后页面提示：${formError}；请先核对创作中心记录` };
+      await page.waitForTimeout?.(1_000);
+    }
+    return { status: 'unknown', message: '点击后未收到确认回执，请到创作中心核对，勿重复投稿' };
+  } finally {
+    page.off?.('response', onResponse);
+  }
 }

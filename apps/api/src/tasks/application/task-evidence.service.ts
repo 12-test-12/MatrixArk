@@ -8,6 +8,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { assetUrl, bilibiliAuthorizationRequired, requireHandoff, taskRelations } from '../domain/task-policy';
 import { lockRow } from '../infrastructure/task-locks';
 import { requireTaskExecutor } from '../domain/task-assignment';
+import { browserDraft } from './browser-draft';
 
 @Injectable()
 export class TaskEvidenceService {
@@ -21,36 +22,13 @@ export class TaskEvidenceService {
     const task = await this.prisma.publishTask.findFirst({ where: { workspaceId, id } });
     if (!task) throw new NotFoundException('任务不存在');
     requireTaskExecutor(task, userId, role);
-    if (task.selectedMode !== 'local_browser' || task.status !== 'handed_off') {
+    if (!['local_browser', 'browser_auto'].includes(task.selectedMode ?? '') || task.status !== 'handed_off') {
       throw new ConflictException('仅待回填的浏览器辅助任务可以打开本地浏览器，请先核对原任务结果');
     }
-    const handoff = await this.handoff(workspaceId, id, userId, role);
+    await this.handoff(workspaceId, id, userId, role);
     if (!this.browser) throw new ConflictException('本地浏览器服务不可用');
-    const variant = await this.prisma.variant.findUniqueOrThrow({
-      where: { id: task.variantId },
-      select: {
-        platformFields: true,
-        videoAsset: { select: { storageKey: true } },
-        assets: { orderBy: { position: 'asc' }, select: { asset: { select: { storageKey: true } } } },
-      },
-    });
-    const fields = variant.platformFields && typeof variant.platformFields === 'object' && !Array.isArray(variant.platformFields)
-      ? variant.platformFields as Record<string, unknown>
-      : {};
-    const imagePaths = await Promise.all(
-      variant.assets.map(({ asset }) => this.storage.imagePath(workspaceId, asset.storageKey)),
-    );
-    const videoPath = variant.videoAsset ? this.storage.videoPath(workspaceId, variant.videoAsset.storageKey) : undefined;
-    const opened = await this.browser.openPublishing(workspaceId, task.accountId, {
-      taskId: task.id,
-      kind: videoPath ? 'video' : 'article',
-      title: handoff.title,
-      body: handoff.body,
-      tags: handoff.tags,
-      summary: typeof fields.summary === 'string' ? fields.summary : undefined,
-      imagePaths,
-      videoPath,
-    }, options);
+    const draft = await browserDraft(this.prisma, this.storage, workspaceId, task.variantId, task.id);
+    const opened = await this.browser.openPublishing(workspaceId, task.accountId, draft, options);
     const current = await this.prisma.publishTask.findUniqueOrThrow({ where: { id } });
     if (current.assignmentVersion !== task.assignmentVersion || current.status !== 'handed_off') {
       await this.browser.closeTaskBrowser(workspaceId, id);
@@ -73,7 +51,7 @@ export class TaskEvidenceService {
     const task = await this.prisma.publishTask.findFirst({ where: { workspaceId, id } });
     if (!task) throw new NotFoundException('任务不存在');
     requireTaskExecutor(task, userId, role);
-    if (task.selectedMode !== 'local_browser') throw new ConflictException('仅浏览器辅助任务可以关闭任务浏览器');
+    if (!['local_browser', 'browser_auto'].includes(task.selectedMode ?? '')) throw new ConflictException('仅浏览器任务可以关闭任务浏览器');
     if (!this.browser) throw new ConflictException('本地浏览器服务不可用');
     return this.browser.closeTaskBrowser(workspaceId, id);
   }
@@ -145,6 +123,7 @@ export class TaskEvidenceService {
 
   private requireEvidenceWrite(task: PublishTask, role: Role) {
     if (task.status === 'canceled' && role !== 'owner') throw new ForbiddenException('仅负责人可以更正已取消的任务');
+    if (task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status)) return;
     if (task.status !== 'unknown' && task.status !== 'failed' && task.status !== 'canceled') requireHandoff(task);
   }
 
