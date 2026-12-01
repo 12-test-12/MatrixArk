@@ -322,8 +322,13 @@ export class NotificationsService {
       },
     });
     if (status !== 'pending') {
-      const eventReason = simulated ? (delivery.kind === 'handoff_ready' ? '已模拟交接提醒' : '已模拟 2 分钟未回填提醒') : status === 'sent'
-        ? (delivery.kind === 'handoff_ready' ? '交接提醒已送达' : '4 小时未回填提醒已送达')
+      const reminderLabel = {
+        assignment_changed: '任务分工提醒',
+        handoff_ready: '交接提醒',
+        overdue_reminder: simulated ? ' 2 分钟未回填提醒' : '4 小时未回填提醒',
+      }[delivery.kind];
+      const eventReason = status === 'sent'
+        ? simulated ? `已模拟${reminderLabel}` : `${reminderLabel}已送达`
         : reason;
       await tx.taskEvent.create({
         data: { workspaceId: delivery.workspaceId, taskId: delivery.taskId, kind: 'reminder', reason: eventReason,

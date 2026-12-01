@@ -123,6 +123,59 @@ test('待接单和待改派产生半小时提醒，已接单仅通知一次', as
   assert.equal(batches[2].data.length, 4, '批量排期一次写入所有任务的提醒');
 });
 
+test('通知操作记录按实际类型区分分工、交接和超时，正式与模拟投递均正确', async () => {
+  const now = new Date('2026-12-01T02:41:00Z');
+  const events = [], updates = [];
+  const tx = {
+    notificationDelivery: { update: async (input) => updates.push(input) },
+    taskEvent: { create: async ({ data }) => events.push(data) },
+  };
+  const service = new NotificationsService({});
+  const delivery = { id: 'delivery', workspaceId: 'ws', taskId: 'task', attempts: 1, scheduledAt: now };
+  for (const [kind, sentReason, simulatedReason] of [
+    ['assignment_changed', '任务分工提醒已送达', '已模拟任务分工提醒'],
+    ['handoff_ready', '交接提醒已送达', '已模拟交接提醒'],
+    ['overdue_reminder', '4 小时未回填提醒已送达', '已模拟 2 分钟未回填提醒'],
+  ]) {
+    for (const simulated of [false, true]) {
+      await service.record(tx, { ...delivery, kind }, { status: 'sent' }, now, simulated);
+      assert.deepEqual(events.at(-1), {
+        workspaceId: 'ws', taskId: 'task', kind: 'reminder', reason: simulated ? simulatedReason : sentReason,
+        details: { deliveryId: 'delivery', kind, status: 'sent', ...(simulated && { simulated: true }) },
+      });
+      assert.equal(updates.at(-1).data.status, 'sent');
+      assert.equal(updates.at(-1).data.sentAt, now);
+      assert.equal(updates.at(-1).data.lastError, null);
+    }
+  }
+});
+
+test('未送达的分工提醒保留失败或跳过原因，等待重试时不提前记作送达', async () => {
+  const now = new Date('2026-12-01T02:41:00Z');
+  const events = [], updates = [];
+  const tx = {
+    notificationDelivery: { update: async ({ data }) => updates.push(data) },
+    taskEvent: { create: async ({ data }) => events.push(data) },
+  };
+  const service = new NotificationsService({});
+  const delivery = { id: 'delivery', workspaceId: 'ws', taskId: 'task', kind: 'assignment_changed',
+    attempts: 1, scheduledAt: now };
+  for (const [status, reason] of [['failed', '飞书投递结果未知'], ['skipped', '任务已处理或交接轮次已变更']]) {
+    await service.record(tx, delivery, { status, reason }, now);
+    assert.equal(events.at(-1).reason, reason);
+    assert.equal(events.at(-1).details.status, status);
+    assert.equal(updates.at(-1).lastError, reason);
+    assert.equal(updates.at(-1).sentAt, null);
+  }
+  await service.record(tx, delivery, { status: 'retry', reason: '飞书限流' }, now);
+  assert.equal(events.length, 2, '等待重试不能产生已送达记录');
+  assert.equal(updates.at(-1).status, 'pending');
+  assert.equal(updates.at(-1).nextAttemptAt.getTime(), now.getTime() + 60_000);
+  await service.record(tx, { ...delivery, attempts: 4 }, { status: 'retry', reason: '飞书限流' }, now);
+  assert.equal(events.at(-1).reason, '飞书限流');
+  assert.equal(events.at(-1).details.status, 'failed');
+});
+
 test('提醒分别列出创建人、实际执行人、待接单人和拒绝转交原因，不把账号负责人当执行人', async () => {
   const now = new Date();
   const task = { status: 'handed_off', assignmentVersion: 3, assignmentStatus: 'pending', assignmentNote: '原执行人排期冲突',
