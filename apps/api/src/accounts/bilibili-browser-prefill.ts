@@ -88,10 +88,6 @@ function rootsOf(page: PrefillPageLike): FrameLike[] {
   return [page, ...(typeof page.frames === 'function' ? page.frames() : [])];
 }
 
-/**
- * 并行探测所有 (frame × selector) 组合，命中即返回，整体耗时只等于单次探测超时。
- * 串行探测会把 5 个 frame × 4 个选择器放大成 16 秒，这是此前预填要等一分钟的主因。
- */
 async function locate(root: FrameLike, selector: string, timeoutMs: number): Promise<LocatorLike | null> {
   if (typeof root.locator !== 'function') return null;
   try {
@@ -103,14 +99,16 @@ async function locate(root: FrameLike, selector: string, timeoutMs: number): Pro
   }
 }
 
+/**
+ * 并行探测所有 (frame × selector) 组合；串行探测会把 5 个 frame × 4 个选择器
+ * 放大成十几秒。未命中的组合都要等满 timeout，所以整体耗时等于一次探测超时。
+ */
 async function findAttached(roots: readonly FrameLike[], selectors: readonly string[],
-  timeoutMs = PROBE_TIMEOUT_MS): Promise<{ root: FrameLike; target: LocatorLike } | null> {
-  const candidates = roots.flatMap((root) => selectors.map((selector) => ({ root, selector })));
-  const hits = await Promise.all(candidates.map(async ({ root, selector }) => ({
-    root, target: await locate(root, selector, timeoutMs),
-  })));
-  const found = hits.find((hit) => hit.target !== null);
-  return found?.target ? { root: found.root, target: found.target } : null;
+  timeoutMs = PROBE_TIMEOUT_MS): Promise<LocatorLike | null> {
+  const hits = await Promise.all(roots.flatMap((root) => selectors.map(
+    (selector) => locate(root, selector, timeoutMs),
+  )));
+  return hits.find((hit) => hit !== null) ?? null;
 }
 
 /**
@@ -130,10 +128,10 @@ async function waitForEditor(page: PrefillPageLike, markers: readonly string[], 
 
 async function tryFill(roots: readonly FrameLike[], selectors: readonly string[], value: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   if (!value) return false;
-  const hit = await findAttached(roots, selectors, timeoutMs);
-  if (!hit?.target) return false;
+  const target = await findAttached(roots, selectors, timeoutMs);
+  if (!target) return false;
   try {
-    await hit.target.fill(value, { timeout: timeoutMs });
+    await target.fill(value, { timeout: timeoutMs });
     return true;
   } catch {
     // Keep fallback intact if a particular element is readonly or detached.
@@ -144,12 +142,12 @@ async function tryFill(roots: readonly FrameLike[], selectors: readonly string[]
 async function tryFillTags(roots: readonly FrameLike[], selectors: readonly string[], tags: readonly string[]): Promise<boolean> {
   const clean = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 10);
   if (!clean.length) return false;
-  const hit = await findAttached(roots, selectors);
-  if (!hit?.target) return false;
+  const target = await findAttached(roots, selectors);
+  if (!target) return false;
   try {
     for (const tag of clean) {
-      await hit.target.fill(tag, { timeout: 1_000 });
-      await hit.target.press('Enter', { timeout: 1_000 });
+      await target.fill(tag, { timeout: 1_000 });
+      await target.press('Enter', { timeout: 1_000 });
     }
     return true;
   } catch {
@@ -160,10 +158,10 @@ async function tryFillTags(roots: readonly FrameLike[], selectors: readonly stri
 
 async function trySetFiles(roots: readonly FrameLike[], selectors: readonly string[], files: string | string[], timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   if ((Array.isArray(files) && files.length === 0) || (!Array.isArray(files) && !files)) return false;
-  const hit = await findAttached(roots, selectors, timeoutMs);
-  if (!hit?.target) return false;
+  const target = await findAttached(roots, selectors, timeoutMs);
+  if (!target) return false;
   try {
-    await hit.target.setInputFiles(files, { timeout: timeoutMs });
+    await target.setInputFiles(files, { timeout: timeoutMs });
     return true;
   } catch {
     // Ignore if file input rejects programmatic attachment.

@@ -354,7 +354,7 @@ test('openPublishing supports prefill, passive result URL capture, and sequentia
   profiles.launch = async (directory) => {
     const context = await origLaunch(directory);
     const page = new EventEmitter();
-    let currentUrl = 'https://member.bilibili.com/platform/upload/text/edit';
+    let currentUrl = 'https://member.bilibili.com/platform/upload/text/new-edit';
     const mainFrame = { url: () => currentUrl };
     page.url = () => currentUrl;
     page.mainFrame = () => mainFrame;
