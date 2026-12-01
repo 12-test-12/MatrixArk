@@ -231,7 +231,7 @@ test('prefillBilibiliDraft fills article and video fields without ever clicking 
   };
 
   const articleResult = await prefillBilibiliDraft(
-    makePage(['textarea[placeholder*="标题"]', '.ql-editor[contenteditable="true"]', 'textarea[placeholder*="摘要"]', 'input[type="file"][accept*="image"]']),
+    makePage(['textarea.title-input__inner', '.ProseMirror[contenteditable="true"]']),
     {
       taskId: 'task-art',
       kind: 'article',
@@ -243,8 +243,12 @@ test('prefillBilibiliDraft fills article and video fields without ever clicking 
     },
   );
   assert.equal(articleResult.targetUrl, BILIBILI_ARTICLE_EDIT_URL);
-  assert.deepEqual(articleResult.filled, ['专栏标题', '专栏正文', '专栏摘要', '专栏图片']);
-  assert.ok(actions.some(([op, sel, val]) => op === 'fill' && sel.includes('标题') && val === '专栏测试标题'));
+  // 新版专栏编辑器没有摘要字段，标签改为正文内的 #话题#，图片必须人工在正文中插入。
+  assert.deepEqual(articleResult.filled, ['专栏标题', '专栏正文', '专栏话题标签（正文内 #话题#）']);
+  assert.ok(actions.some(([op, sel, val]) => op === 'fill' && sel === 'textarea.title-input__inner' && val === '专栏测试标题'));
+  assert.ok(actions.some(([op, sel, val]) => op === 'fill' && sel === '.ProseMirror[contenteditable="true"]'
+    && val === '专栏正文内容\n\n#科技#'));
+  assert.ok(articleResult.manualSteps.some((step) => step.includes('摘要')));
   assert.ok(!actions.some(([op]) => op === 'click'));
 
   actions.length = 0;
@@ -264,6 +268,70 @@ test('prefillBilibiliDraft fills article and video fields without ever clicking 
   assert.deepEqual(videoResult.filled, ['视频文件（已加入上传队列）', '视频标题', '视频标签', '视频简介']);
   assert.ok(actions.some(([op, , files]) => op === 'files' && files === 'C:/tmp/demo.mp4'));
   assert.ok(actions.some(([op, , key]) => op === 'press' && key === 'Enter'));
+});
+
+test('prefill waits for the editor iframe instead of giving up on the first frame snapshot', async () => {
+  // 真实投稿页的编辑器挂载在同源 iframe 里，且 domcontentloaded 之后才出现。
+  const actions = [];
+  let framesReady = false;
+  let polls = 0;
+  const editorFrame = {
+    locator(selector) {
+      return {
+        first() {
+          return {
+            async waitFor() {
+              if (!framesReady || !['textarea.title-input__inner', '.ProseMirror[contenteditable="true"]'].includes(selector)) {
+                throw new Error('not found');
+              }
+            },
+            async fill(value) { actions.push(['fill', selector, value]); },
+          };
+        },
+      };
+    },
+  };
+  const page = {
+    async goto(url) { actions.push(['goto', url]); },
+    locator() { return { first() { return { async waitFor() { throw new Error('not found'); } }; } }; },
+    frames() { return framesReady ? [editorFrame] : []; },
+    async waitForTimeout() { polls += 1; framesReady = true; },
+  };
+
+  const result = await prefillBilibiliDraft(page, {
+    taskId: 'task-late', kind: 'article', title: '晚挂载标题', body: '晚挂载正文', tags: [], imagePaths: [],
+  });
+  assert.ok(polls > 0, 'keeps polling until the editor frame exists');
+  assert.deepEqual(result.filled, ['专栏标题', '专栏正文']);
+  assert.equal(result.targetUrl, BILIBILI_ARTICLE_EDIT_URL);
+});
+
+test('video upload only reports success once the metadata form actually appears', async () => {
+  // 文件被选中但平台拒绝/转码失败时，页面停留在选择页，不能谎报「已加入上传队列」。
+  const actions = [];
+  const page = {
+    async goto(url) { actions.push(['goto', url]); },
+    locator(selector) {
+      return {
+        first() {
+          return {
+            async waitFor() { if (selector !== 'input[type="file"][accept*="mp4"]') throw new Error('not found'); },
+            async setInputFiles(files) { actions.push(['files', selector, files]); },
+            async fill() { throw new Error('no form'); },
+          };
+        },
+      };
+    },
+    frames() { return []; },
+    async waitForTimeout() {},
+  };
+
+  const result = await prefillBilibiliDraft(page, {
+    taskId: 'task-vid-fail', kind: 'video', title: '标题', body: '简介', tags: [],
+    imagePaths: [], videoPath: 'C:/tmp/demo.mp4',
+  });
+  assert.ok(!result.filled.some((item) => item.includes('视频文件')));
+  assert.ok(result.manualSteps.some((step) => step.includes('上传未在浏览器内确认成功')));
 });
 
 test('extractBilibiliPublishedWork parses canonical video and article URLs and ignores editor URLs', () => {

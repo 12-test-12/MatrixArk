@@ -42,7 +42,13 @@ export type PrefillPageLike = {
 };
 
 export const BILIBILI_VIDEO_UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame';
-export const BILIBILI_ARTICLE_EDIT_URL = 'https://member.bilibili.com/platform/upload/text/edit';
+// 旧地址 upload/text/edit 会 302 到 new-edit，直接使用新地址少一次跳转。
+export const BILIBILI_ARTICLE_EDIT_URL = 'https://member.bilibili.com/platform/upload/text/new-edit';
+
+// 单次探测足够短：真正的等待交给 waitForEditor 的轮询，避免每个失效选择器都空等数秒。
+const PROBE_TIMEOUT_MS = 800;
+const EDITOR_READY_TIMEOUT_MS = 20_000;
+const VIDEO_READY_TIMEOUT_MS = 25_000;
 
 export function extractBilibiliPublishedWork(rawUrl: string): { detectedUrl: string; detectedId: string | null } | null {
   if (!URL.canParse(rawUrl)) return null;
@@ -78,67 +84,102 @@ export function extractBilibiliPublishedWork(rawUrl: string): { detectedUrl: str
   return null;
 }
 
-async function findAttached(root: FrameLike, selectors: readonly string[], timeoutMs = 1_500): Promise<LocatorLike | null> {
+function rootsOf(page: PrefillPageLike): FrameLike[] {
+  return [page, ...(typeof page.frames === 'function' ? page.frames() : [])];
+}
+
+/**
+ * 并行探测所有 (frame × selector) 组合，命中即返回，整体耗时只等于单次探测超时。
+ * 串行探测会把 5 个 frame × 4 个选择器放大成 16 秒，这是此前预填要等一分钟的主因。
+ */
+async function locate(root: FrameLike, selector: string, timeoutMs: number): Promise<LocatorLike | null> {
   if (typeof root.locator !== 'function') return null;
-  for (const selector of selectors) {
-    try {
-      const target = root.locator(selector).first();
-      await target.waitFor({ state: 'attached', timeout: timeoutMs });
-      return target;
-    } catch {
-      // Try next selector when Bilibili editor DOM differs across modes or updates.
-    }
+  try {
+    const target = root.locator(selector).first();
+    await target.waitFor({ state: 'attached', timeout: timeoutMs });
+    return target;
+  } catch {
+    return null;
   }
-  return null;
 }
 
-async function tryFill(roots: FrameLike[], selectors: readonly string[], value: string, timeoutMs = 1_500): Promise<boolean> {
+async function findAttached(roots: readonly FrameLike[], selectors: readonly string[],
+  timeoutMs = PROBE_TIMEOUT_MS): Promise<{ root: FrameLike; target: LocatorLike } | null> {
+  const candidates = roots.flatMap((root) => selectors.map((selector) => ({ root, selector })));
+  const hits = await Promise.all(candidates.map(async ({ root, selector }) => ({
+    root, target: await locate(root, selector, timeoutMs),
+  })));
+  const found = hits.find((hit) => hit.target !== null);
+  return found?.target ? { root: found.root, target: found.target } : null;
+}
+
+/**
+ * 投稿页的编辑器挂在同源 iframe 里，且 domcontentloaded 之后才挂载。
+ * 每轮都重新解析 frame 列表，避免使用早已失效的旧 frame 句柄。
+ */
+async function waitForEditor(page: PrefillPageLike, markers: readonly string[], timeoutMs: number): Promise<FrameLike[]> {
+  const deadline = Date.now() + timeoutMs;
+  for (let round = 0; round < 80; round += 1) {
+    const current = rootsOf(page);
+    if (await findAttached(current, markers, 500)) return current;
+    if (Date.now() >= deadline || typeof page.waitForTimeout !== 'function') break;
+    await page.waitForTimeout(250);
+  }
+  return rootsOf(page);
+}
+
+async function tryFill(roots: readonly FrameLike[], selectors: readonly string[], value: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   if (!value) return false;
-  for (const root of roots) {
-    const target = await findAttached(root, selectors, timeoutMs);
-    if (!target) continue;
-    try {
-      await target.fill(value, { timeout: timeoutMs });
-      return true;
-    } catch {
-      // Keep fallback intact if a particular element is readonly or detached.
-    }
+  const hit = await findAttached(roots, selectors, timeoutMs);
+  if (!hit?.target) return false;
+  try {
+    await hit.target.fill(value, { timeout: timeoutMs });
+    return true;
+  } catch {
+    // Keep fallback intact if a particular element is readonly or detached.
+    return false;
   }
-  return false;
 }
 
-async function tryFillTags(roots: FrameLike[], selectors: readonly string[], tags: readonly string[]): Promise<boolean> {
+async function tryFillTags(roots: readonly FrameLike[], selectors: readonly string[], tags: readonly string[]): Promise<boolean> {
   const clean = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 10);
   if (!clean.length) return false;
-  for (const root of roots) {
-    const target = await findAttached(root, selectors, 1_500);
-    if (!target) continue;
-    try {
-      for (const tag of clean) {
-        await target.fill(tag, { timeout: 1_000 });
-        await target.press('Enter', { timeout: 1_000 });
-      }
-      return true;
-    } catch {
-      // Ignore partial tag input failure; operator can adjust tags before clicking publish.
+  const hit = await findAttached(roots, selectors);
+  if (!hit?.target) return false;
+  try {
+    for (const tag of clean) {
+      await hit.target.fill(tag, { timeout: 1_000 });
+      await hit.target.press('Enter', { timeout: 1_000 });
     }
+    return true;
+  } catch {
+    // Ignore partial tag input failure; operator can adjust tags before clicking publish.
+    return false;
   }
-  return false;
 }
 
-async function trySetFiles(roots: FrameLike[], selectors: readonly string[], files: string | string[], timeoutMs = 1_500): Promise<boolean> {
+async function trySetFiles(roots: readonly FrameLike[], selectors: readonly string[], files: string | string[], timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   if ((Array.isArray(files) && files.length === 0) || (!Array.isArray(files) && !files)) return false;
-  for (const root of roots) {
-    const target = await findAttached(root, selectors, timeoutMs);
-    if (!target) continue;
-    try {
-      await target.setInputFiles(files, { timeout: timeoutMs });
-      return true;
-    } catch {
-      // Ignore if file input rejects programmatic attachment.
-    }
+  const hit = await findAttached(roots, selectors, timeoutMs);
+  if (!hit?.target) return false;
+  try {
+    await hit.target.setInputFiles(files, { timeout: timeoutMs });
+    return true;
+  } catch {
+    // Ignore if file input rejects programmatic attachment.
+    return false;
   }
-  return false;
+}
+
+const ARTICLE_TITLE_SELECTORS = ['textarea.title-input__inner', 'textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', '.article-title textarea'] as const;
+const ARTICLE_BODY_SELECTORS = ['.ProseMirror[contenteditable="true"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"]'] as const;
+const VIDEO_TITLE_SELECTORS = ['input[placeholder*="标题"]', 'input[placeholder*="清晰明了"]', '.video-title input', 'input[maxlength="80"]'] as const;
+const VIDEO_TAG_SELECTORS = ['input[placeholder*="回车"]', 'input[placeholder*="标签"]', '.tag-input input'] as const;
+const VIDEO_DESC_SELECTORS = ['div[contenteditable="true"][data-placeholder*="简介"]', 'textarea[placeholder*="简介"]', '.ql-editor[contenteditable="true"]'] as const;
+
+function topicSuffix(tags: readonly string[]): string {
+  const clean = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 10);
+  return clean.map((tag) => `#${tag}#`).join(' ');
 }
 
 /**
@@ -156,46 +197,54 @@ export async function prefillBilibiliDraft(page: PrefillPageLike, draft: Bilibil
     return { targetUrl, filled, manualSteps };
   }
 
-  const roots = (): FrameLike[] => [page, ...(typeof page.frames === 'function' ? page.frames() : [])];
-
   if (draft.kind === 'video') {
+    let formReady = false;
     if (draft.videoPath) {
+      const uploadRoots = await waitForEditor(page, ['input[type="file"][accept*="mp4"]', 'input[type="file"]'], EDITOR_READY_TIMEOUT_MS);
       const uploaded = await trySetFiles(
-        roots(),
+        uploadRoots,
         ['input[type="file"][accept*="mp4"]', 'input[type="file"][accept*="video"]', '.bcc-upload input[type="file"]', 'input[type="file"]'],
         draft.videoPath,
         3_500,
       );
+      // 选中文件不等于上传成功：B 站会在上传被拒时停留在选择页，所以以「标题输入框出现」作为表单就绪信号。
       if (uploaded) {
+        const formRoots = await waitForEditor(page, VIDEO_TITLE_SELECTORS, VIDEO_READY_TIMEOUT_MS);
+        formReady = Boolean(await findAttached(formRoots, VIDEO_TITLE_SELECTORS));
+      }
+      if (formReady) {
         filled.push('视频文件（已加入上传队列）');
         await page.waitForTimeout?.(800);
+      } else if (uploaded) {
+        manualSteps.push('视频上传未在浏览器内确认成功（可能被平台拒绝或仍在转码），请手动选择文件并等待上传完成');
       } else {
         manualSteps.push('未能自动选中视频上传框，请手动选择已下载的视频文件');
       }
     }
 
+    const roots = rootsOf(page);
     const title = [...draft.title.trim()].slice(0, 80).join('');
-    if (await tryFill(roots(), ['input[placeholder*="标题"]', 'input[placeholder*="清晰明了"]', '.video-title input', 'input[maxlength="80"]'], title)) {
+    if (await tryFill(roots, VIDEO_TITLE_SELECTORS, title)) {
       filled.push('视频标题');
     } else if (title) {
       manualSteps.push('请手动填写视频标题');
     }
 
-    if (await tryFillTags(roots(), ['input[placeholder*="回车"]', 'input[placeholder*="标签"]', '.tag-input input'], draft.tags)) {
+    if (await tryFillTags(roots, VIDEO_TAG_SELECTORS, draft.tags)) {
       filled.push('视频标签');
     } else if (draft.tags.length > 0) {
       manualSteps.push('请手动添加视频标签');
     }
 
     const desc = [...draft.body.trim()].slice(0, 2000).join('');
-    if (await tryFill(roots(), ['div[contenteditable="true"][data-placeholder*="简介"]', 'textarea[placeholder*="简介"]', '.ql-editor[contenteditable="true"]'], desc)) {
+    if (await tryFill(roots, VIDEO_DESC_SELECTORS, desc)) {
       filled.push('视频简介');
     } else if (desc) {
       manualSteps.push('请手动粘贴视频简介');
     }
 
     if (draft.imagePaths[0]) {
-      if (await trySetFiles(roots(), ['input[type="file"][accept*="image"]'], draft.imagePaths[0])) {
+      if (await trySetFiles(roots, ['input[type="file"][accept*="image"]'], draft.imagePaths[0])) {
         filled.push('视频封面');
       } else {
         manualSteps.push('请手动上传视频封面图片');
@@ -206,37 +255,35 @@ export async function prefillBilibiliDraft(page: PrefillPageLike, draft: Bilibil
     return { targetUrl, filled, manualSteps };
   }
 
+  const roots = await waitForEditor(page, [...ARTICLE_TITLE_SELECTORS.slice(0, 2), ...ARTICLE_BODY_SELECTORS.slice(0, 1)], EDITOR_READY_TIMEOUT_MS);
+
   const title = [...draft.title.trim()].slice(0, 40).join('');
-  if (await tryFill(roots(), ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', '.article-title textarea', '.article-title input'], title, 3_000)) {
+  if (await tryFill(roots, ARTICLE_TITLE_SELECTORS, title)) {
     filled.push('专栏标题');
   } else if (title) {
     manualSteps.push('请手动填写专栏标题');
   }
 
-  const body = draft.body.trim();
-  if (await tryFill(roots(), ['.ql-editor[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]'], body)) {
+  // 新版专栏编辑器取消了独立的标签输入框，标签在正文里以 #话题# 的形式输入，平台会自动转成话题链接。
+  const topics = topicSuffix(draft.tags);
+  const body = [draft.body.trim(), topics].filter(Boolean).join('\n\n');
+  const bodyFilled = await tryFill(roots, ARTICLE_BODY_SELECTORS, body, 3_000);
+  if (bodyFilled) {
     filled.push('专栏正文');
-  } else if (body) {
-    manualSteps.push('请手动粘贴专栏正文');
+    if (topics) filled.push('专栏话题标签（正文内 #话题#）');
+  } else {
+    if (draft.body.trim()) manualSteps.push('请手动粘贴专栏正文');
+    if (topics) manualSteps.push('请在正文中输入 #话题# 添加标签');
   }
 
-  const summary = draft.summary?.trim() ?? '';
-  if (summary) {
-    if (await tryFill(roots(), ['textarea[placeholder*="摘要"]', 'input[placeholder*="摘要"]'], summary)) {
-      filled.push('专栏摘要');
-    } else {
-      manualSteps.push('请手动补充专栏摘要');
-    }
+  if (draft.summary?.trim()) {
+    manualSteps.push('新版专栏编辑器已取消「摘要」字段，平台自动截取正文开头，交接包中的摘要无需再填');
   }
 
   if (draft.imagePaths.length > 0) {
-    if (await trySetFiles(roots(), ['input[type="file"][accept*="image"]'], draft.imagePaths[0]!)) {
-      filled.push(draft.imagePaths.length > 1 ? '专栏首图（其余图片请按需插入）' : '专栏图片');
-    } else {
-      manualSteps.push('请在编辑器内上传本地图片（可从下方交接包下载）');
-    }
+    manualSteps.push('专栏正文图片需在编辑器内插入：请从下方交接包下载图片后，在正文对应位置上传或粘贴');
   }
 
-  manualSteps.push('请在浏览器中核对专栏分类与排版、处理可能出现的安全验证后，手动点击「提交文章」');
+  manualSteps.push('请在浏览器中核对专栏分类与排版、处理可能出现的安全验证后，手动点击「发布」');
   return { targetUrl, filled, manualSteps };
 }

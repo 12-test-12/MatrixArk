@@ -185,6 +185,9 @@ export class LocalBrowserProfiles {
     return chromium.launchPersistentContext(directory, {
       channel: this.options.channel, headless: false, viewport: null,
       timeout: 20_000, acceptDownloads: false,
+      // Playwright 默认注入 --no-sandbox，Edge 会因此在页面顶部挂一条「不受支持的命令行标志」警告。
+      // 打开 Chromium 沙箱后警告消失，同时也真的恢复了渲染进程隔离。
+      chromiumSandbox: true,
     });
   }
 
