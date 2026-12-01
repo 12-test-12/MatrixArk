@@ -70,6 +70,18 @@ test('每轮成功派发最多 50 条，扫描阻塞项不占派发额度', asyn
   assert.equal(submitted, 50);
 });
 
+test('最后一个预占额度领取受阻后，不能丢弃其他执行位已读出的候选', async () => {
+  const seen = [];
+  const service = dispatcher(candidates(51), async row => {
+    seen.push(row.id);
+    if (row.id === '048') { await new Promise(setImmediate); return false; }
+    return true;
+  });
+  assert.equal(await service.dispatchDue({ concurrency: 4 }), 50);
+  assert.ok(seen.includes('050'), '领取受阻返还额度后，第 51 条应在本轮派发');
+  assert.equal(new Set(seen).size, seen.length);
+});
+
 test('同账号前一候选仍在校验时不丢弃后一候选，保留历史人工任务的领取规则', async () => {
   const rows = candidates(2), seen = [];
   rows[1].accountId = rows[0].accountId;

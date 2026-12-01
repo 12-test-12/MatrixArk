@@ -62,11 +62,12 @@ export class TaskDispatchService {
     await runBounded(Array.from({ length: concurrency }), concurrency, async () => {
       try {
         while (remaining > 0 && !failure && !options.signal?.aborted) {
-          const next = await candidates.next();
-          if (next.done || remaining === 0 || failure || options.signal?.aborted) return;
-          const candidate = next.value;
-          if (busyAccounts.has(candidate.accountId)) continue;
+          // 先预占额度再推进游标，避免其他执行位暂占最后额度时丢弃已读候选。
           remaining--;
+          const next = await candidates.next();
+          if (next.done || failure || options.signal?.aborted) return;
+          const candidate = next.value;
+          if (busyAccounts.has(candidate.accountId)) { remaining++; continue; }
           const outcome = await this.claims.claim(candidate);
           if (!outcome) { remaining++; continue; }
           dispatched++;
