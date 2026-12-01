@@ -73,6 +73,7 @@ export class TaskEvidenceService {
     const task = await this.prisma.publishTask.findFirst({ where: { workspaceId, id } });
     if (!task) throw new NotFoundException('任务不存在');
     requireTaskExecutor(task, userId, role);
+    if (task.selectedMode !== 'local_browser') throw new ConflictException('仅浏览器辅助任务可以关闭任务浏览器');
     if (!this.browser) throw new ConflictException('本地浏览器服务不可用');
     return this.browser.closeTaskBrowser(workspaceId, id);
   }

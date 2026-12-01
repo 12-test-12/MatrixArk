@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { config } from '../../config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { runBounded } from '../../worker/concurrency';
-import { type AutomaticClaim } from '../domain/task-policy';
 import { databaseTime } from '../infrastructure/task-locks';
 import { TaskPlatformService } from '../infrastructure/task-platform.service';
 import { TaskClaimService } from './task-claim.service';
@@ -12,6 +11,7 @@ import { TaskLeaseService } from './task-lease.service';
 export type DispatchDueOptions = SubmitClaimOptions & {
   concurrency?: number;
   onActiveChange?: (delta: number) => void;
+  signal?: AbortSignal;
 };
 
 @Injectable()
@@ -26,54 +26,70 @@ export class TaskDispatchService {
     private readonly platforms: TaskPlatformService,
   ) { }
 
+  private async *candidatesBefore(now: Date) {
+    let after: { scheduledAt: Date; id: string } | undefined;
+    while (true) {
+      const rows = await this.prisma.publishTask.findMany({
+        where: {
+          status: 'scheduled', scheduledAt: { lte: now },
+          AND: [this.platforms.dispatchScope(), ...(after ? [{ OR: [
+            { scheduledAt: { gt: after.scheduledAt } },
+            { scheduledAt: after.scheduledAt, id: { gt: after.id } },
+          ] }] : [])],
+        },
+        orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }], take: 50,
+        select: { id: true, workspaceId: true, accountId: true, variantId: true, scheduledAt: true,
+          variant: { select: { manuscriptId: true } } },
+      });
+      for (const row of rows) {
+        after = { scheduledAt: row.scheduledAt, id: row.id };
+        yield row;
+      }
+      if (rows.length < 50) return;
+    }
+  }
+
   async dispatchDue(options: DispatchDueOptions = {}) {
     await this.leases.recoverExpiredClaims();
-    const concurrency = options.concurrency ?? config.worker.dispatchConcurrency;
-    const candidates = await this.prisma.publishTask.findMany({
-      where: {
-        status: 'scheduled', scheduledAt: { lte: await databaseTime(this.prisma) },
-        ...this.platforms.dispatchScope(),
-      },
-      orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
-      take: 50,
-      select: { id: true, workspaceId: true, accountId: true, variantId: true, variant: { select: { manuscriptId: true } } },
-    });
+    const concurrency = Math.max(1, Math.min(16, Math.floor(options.concurrency ?? config.worker.dispatchConcurrency)));
+    const candidates = this.candidatesBefore(await databaseTime(this.prisma));
 
     let dispatched = 0;
+    let remaining = 50;
+    let failure: { error: unknown } | undefined;
     const busyAccounts = new Set<string>();
-    let cursor = 0;
-    // 每轮只领取一个并发量的自动任务并立刻提交。领取后排队等执行会让租约在提交前过期，
-    // 提交前检查会把任务判成「领取已失效」，任务被记成需人工核实。
-    while (cursor < candidates.length) {
-      const automaticClaims: AutomaticClaim[] = [];
-      while (cursor < candidates.length && automaticClaims.length < concurrency) {
-        const candidate = candidates[cursor++]!;
-        if (busyAccounts.has(candidate.accountId)) continue;
-        const outcome = await this.claims.claim(candidate);
-        if (!outcome) continue;
-        dispatched++;
-        if (outcome === true) continue;
-        busyAccounts.add(candidate.accountId);
-        automaticClaims.push(outcome);
-      }
-      await runBounded(automaticClaims, concurrency, async (claim) => {
-        options.onActiveChange?.(1);
-        try {
-          await this.executor.submitClaim(claim, {
-            leaseRenewIntervalMs: options.leaseRenewIntervalMs,
-            leaseExtendMs: options.leaseExtendMs,
-          });
-        } catch (error) {
-          this.logger.error(
-            `执行自动发布任务失败 · ${claim.task.id}`,
-            error instanceof Error ? error.stack : String(error),
-          );
-        } finally {
-          options.onActiveChange?.(-1);
+    // 每个空闲执行位才领取下一条；游标跨过受阻候选，租约不在本地队列中空耗。
+    await runBounded(Array.from({ length: concurrency }), concurrency, async () => {
+      try {
+        while (remaining > 0 && !failure && !options.signal?.aborted) {
+          const next = await candidates.next();
+          if (next.done || remaining === 0 || failure || options.signal?.aborted) return;
+          const candidate = next.value;
+          if (busyAccounts.has(candidate.accountId)) continue;
+          remaining--;
+          const outcome = await this.claims.claim(candidate);
+          if (!outcome) { remaining++; continue; }
+          dispatched++;
+          if (outcome === true) continue;
+          busyAccounts.add(candidate.accountId);
+          options.onActiveChange?.(1);
+          try {
+            await this.executor.submitClaim(outcome, {
+              leaseRenewIntervalMs: options.leaseRenewIntervalMs,
+              leaseExtendMs: options.leaseExtendMs,
+            });
+          } catch (error) {
+            this.logger.error(`执行自动发布任务失败 · ${outcome.task.id}`,
+              error instanceof Error ? error.stack : String(error));
+          } finally {
+            busyAccounts.delete(candidate.accountId);
+            options.onActiveChange?.(-1);
+          }
         }
-      });
-    }
-
+      } catch (error) { failure ??= { error }; }
+    });
+    // 查询或领取失败时，先等其他已领取任务收尾，再让外层轮询重试，避免并发量叠加。
+    if (failure) throw failure.error;
     return dispatched;
   }
 }

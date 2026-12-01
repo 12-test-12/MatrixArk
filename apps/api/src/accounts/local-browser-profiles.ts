@@ -345,7 +345,7 @@ export class LocalBrowserProfiles {
       enabled: this.enabled,
       opened: Boolean(active),
       activeForTask: Boolean(matched),
-      sessionId: active?.id ?? null,
+      sessionId: matched ? active?.id ?? null : null,
       targetUrl: matched?.targetUrl ?? null,
       filled: matched?.filled ?? [],
       manualSteps: matched?.manualSteps ?? [],
@@ -353,10 +353,10 @@ export class LocalBrowserProfiles {
     };
   }
 
-  async closeTask(workspaceId: string, taskId?: string) {
+  async closeTask(workspaceId: string, taskId: string) {
     return this.operation(async () => {
       const active = this.active;
-      if (active && active.workspaceId === workspaceId && (!taskId || !active.activeTask || active.activeTask.taskId === taskId)) {
+      if (active && active.workspaceId === workspaceId && active.activeTask && active.activeTask.taskId === taskId) {
         await active.context.close().catch(() => undefined);
         await this.release(active);
         return { closed: true };
