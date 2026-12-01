@@ -25,6 +25,7 @@ test('部署配置共用 API 镜像、数据库、素材和密钥，独立 Worke
     assert.equal(service.environment.STORAGE_LOCAL_DIR, '/data/storage');
     assert.equal(service.environment.API_ORIGIN, env.PUBLIC_BASE_URL);
     assert.equal(service.environment.LOCAL_BROWSER_ENABLED, 'false');
+    assert.equal(service.environment.REGISTRATION_ENABLED, 'true');
     for (const name of ['BILIBILI_CLIENT_SECRET', 'BILIBILI_CREDENTIALS_KEY', 'NOTIFICATION_CREDENTIALS_KEY']) {
       assert.equal(service.environment[name], env[name]);
     }

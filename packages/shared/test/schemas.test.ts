@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { recordResultSchema, scheduleTasksSchema } from '../src/schemas.js';
+import { loginSchema, recordResultSchema, scheduleTasksSchema } from '../src/schemas.js';
+
+it('登录校验保留短密码兼容，拒绝超过注册上限的输入并统一邮箱格式', () => {
+  expect(loginSchema.parse({ email: ' User@Example.test ', password: 'a' }).email).toBe('user@example.test');
+  expect(loginSchema.safeParse({ email: 'user@example.test', password: 'a'.repeat(72) }).success).toBe(true);
+  expect(loginSchema.safeParse({ email: 'user@example.test', password: 'a'.repeat(73) }).success).toBe(false);
+});
 
 describe('任务与回执校验规则', () => {
   it('排期时间必须是带时区的合法 ISO 字符串', () => {

@@ -4,6 +4,7 @@ import {
   ConflictException,
   Controller,
   Get,
+  ForbiddenException,
   HttpCode,
   Patch,
   Post,
@@ -22,6 +23,7 @@ import { WorkspacesService } from '../workspaces/workspaces.service';
 import { CurrentUser, Public, type AuthedRequest } from './decorators';
 import { hashPassword, verifyPassword } from './password';
 import { SESSION_COOKIE, SessionService, type SessionUser } from './session.service';
+import { AuthLimitsService } from './auth-limits.service';
 
 const profileSchema = registerSchema.pick({ name: true, email: true }).extend({
   currentPassword: z.string().min(1).max(72).optional(),
@@ -33,11 +35,21 @@ export class AuthController {
     private readonly prisma: PrismaService,
     private readonly sessions: SessionService,
     private readonly workspaces: WorkspacesService,
+    private readonly limits: AuthLimitsService,
   ) {}
 
   @Public()
+  @Get('options')
+  options(@Res({ passthrough: true }) res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
+    return { registrationEnabled: config.registrationEnabled };
+  }
+
+  @Public()
   @Post('register')
-  async register(@Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+  async register(@Body() body: unknown, @Res({ passthrough: true }) res: Response, @Req() req: AuthedRequest) {
+    this.limits.request('register', req.ip, res);
+    if (!config.registrationEnabled) throw new ForbiddenException('当前暂未开放新账号注册，已有账号仍可登录。');
     const input = parse(registerSchema, body);
 
     const existing = await this.prisma.user.findUnique({ where: { email: input.email } });
@@ -46,6 +58,11 @@ export class AuthController {
     const passwordHash = await hashPassword(input.password);
     const user = await this.prisma.user.create({
       data: { email: input.email, name: input.name, passwordHash },
+    }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('该邮箱已注册');
+      }
+      throw error;
     });
     await this.workspaces.createForUser(user.id, input.workspaceName ?? `${input.name}的工作室`);
 
@@ -55,14 +72,19 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(200)
-  async login(@Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+  async login(@Body() body: unknown, @Res({ passthrough: true }) res: Response, @Req() req: AuthedRequest) {
+    this.limits.request('login', req.ip, res);
     const input = parse(loginSchema, body);
-    const user = await this.prisma.user.findUnique({ where: { email: input.email } });
-    if (!user) throw new UnauthorizedException('邮箱或密码不对');
-    const ok = await verifyPassword(input.password, user.passwordHash);
-    if (!ok) throw new UnauthorizedException('邮箱或密码不对');
-
-    return this.startSession({ id: user.id, email: user.email, name: user.name }, res);
+    const finish = this.limits.beginLogin(input.email, res);
+    let authenticated: boolean | undefined;
+    try {
+      const user = await this.prisma.user.findUnique({ where: { email: input.email } });
+      authenticated = user ? await verifyPassword(input.password, user.passwordHash) : false;
+      if (!user || !authenticated) throw new UnauthorizedException('邮箱或密码不对');
+      return await this.startSession({ id: user.id, email: user.email, name: user.name }, res);
+    } finally {
+      finish(authenticated);
+    }
   }
 
   @Post('logout')

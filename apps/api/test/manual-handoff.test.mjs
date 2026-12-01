@@ -23,6 +23,7 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
   process.env.BILIBILI_CLIENT_SECRET = 'bilibili-fixture-secret';
   process.env.BILIBILI_CREDENTIALS_KEY = 'a'.repeat(64);
   process.env.NOTIFICATION_CREDENTIALS_KEY = '';
+  process.env.REGISTRATION_ENABLED = 'true';
   const { AppModule } = await import('../dist/app.module.js');
   const { PrismaService } = await import('../dist/prisma/prisma.service.js');
   const { TasksService } = await import('../dist/tasks/tasks.service.js');
@@ -2494,6 +2495,63 @@ test('单账号排期去重、并发交接、回填及截图隔离', async (t) =
     assert.deepEqual(parallel.map((response) => response.status).sort(), [200, 409]);
     assert.equal(await prisma.taskEvent.count({ where: { taskId: concurrent.id, details: { path: ['assignmentAction'], equals: 'claim' } } }), 1);
     assert.ok(!(await call(prefix + '/tasks?assignment=unassigned', { cookie: managerCookie })).data.items.some((item) => item.id === concurrent.id));
+  });
+
+  await t.test('自助注册默认开放，关闭不影响已有用户；登录失败冷却、注册限流与会话退出生效', async () => {
+    const { AuthLimitsService } = await import('../dist/auth/auth-limits.service.js');
+    const { config } = await import('../dist/config.js');
+    const limits = api.get(AuthLimitsService), previousClock = limits.now;
+    const previousRegistration = config.registrationEnabled;
+    let now = Date.now();
+    limits.buckets.clear();
+    limits.now = () => now;
+    try {
+      assert.deepEqual((await call('/auth/options')).data, { registrationEnabled: true });
+      const { data: user } = await register('auth-security-user');
+      assert.equal(user.workspaces.length, 1, '自助注册仍自动创建工作室');
+      const credentials = { email: 'auth-security-user@example.test', password: 'fixture-password' };
+      const login = (body, status = 200) => call('/auth/login', { method: 'POST', body, status });
+      config.registrationEnabled = false;
+      assert.deepEqual((await call('/auth/options')).data, { registrationEnabled: false });
+      const usersBefore = await prisma.user.count();
+      await call('/auth/register', { method: 'POST', status: 403,
+        body: { name: 'Blocked', email: 'auth-security-blocked@example.test', password: 'fixture-password' } });
+      assert.equal(await prisma.user.count(), usersBefore);
+      const existing = await login(credentials);
+      assert.equal((await call('/auth/me', { cookie: existing.cookie })).data.user.id, user.user.id);
+      await call('/auth/logout', { method: 'POST', cookie: existing.cookie });
+      await call('/auth/me', { cookie: existing.cookie, status: 401 });
+      config.registrationEnabled = true;
+      for (let index = 0; index < 5; index++) await login({ ...credentials, password: 'wrong-password' }, 401);
+      const blocked = await fetch(base + '/auth/login', { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(credentials) });
+      assert.equal(blocked.status, 429);
+      assert.equal(blocked.headers.get('retry-after'), '60');
+      assert.equal((await blocked.json()).retryAfterSeconds, 60);
+      await login({ email: other.user.email, password: 'fixture-password' });
+      now += 60_000;
+      await login(credentials);
+      for (let index = 0; index < 4; index++) await login({ ...credentials, password: 'wrong-password' }, 401);
+      await login(credentials);
+      await login({ ...credentials, password: 'wrong-password' }, 401);
+      await login(credentials);
+      const absent = { email: 'auth-security-absent@example.test', password: 'fixture-password' };
+      for (let index = 0; index < 5; index++) await login(absent, 401);
+      await login(absent, 429);
+      limits.buckets.clear();
+      for (let index = 0; index < 20; index++) await call('/auth/register', { method: 'POST', body: {}, status: 400 });
+      const limited = await fetch(base + '/auth/register', { method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Limited', email: 'auth-security-limited@example.test', password: 'fixture-password' }) });
+      assert.equal(limited.status, 429);
+      assert.equal(limited.headers.get('retry-after'), '900');
+      await limited.json();
+      assert.equal(await prisma.user.count({ where: { email: 'auth-security-limited@example.test' } }), 0);
+    } finally {
+      limits.now = previousClock;
+      limits.buckets.clear();
+      config.registrationEnabled = previousRegistration;
+    }
   });
 
   await t.test('WorkerModule 独立启动、有界并发、租约心跳续期与积压监控', async (workerTest) => {

@@ -1,4 +1,5 @@
 import { isAbsolute, join, resolve } from 'node:path';
+import { isIP } from 'node:net';
 
 const repoRoot = resolve(__dirname, '../../..');
 
@@ -34,6 +35,15 @@ const bilibili = {
 const publicBaseUrl = process.env.PUBLIC_BASE_URL ?? '';
 const databaseUrl = process.env.DATABASE_URL?.trim();
 const notificationKey = process.env.NOTIFICATION_CREDENTIALS_KEY?.trim();
+const trustedProxies = (process.env.API_TRUSTED_PROXIES ?? '').split(',').map(value => value.trim()).filter(Boolean);
+for (const address of trustedProxies) {
+  const [ip, prefix, extra] = address.split('/');
+  const family = isIP(ip ?? '');
+  if (!family || extra !== undefined || (prefix !== undefined
+    && (!/^\d+$/.test(prefix) || Number(prefix) > (family === 4 ? 32 : 128)))) {
+    throw new Error('API_TRUSTED_PROXIES 必须为逗号分隔的可信代理 IP 或 CIDR');
+  }
+}
 
 if (!databaseUrl) throw new Error('缺少 DATABASE_URL：请在进程环境中提供；本地用 pnpm dev:api / db:migrate 会自动加载仓库根 .env');
 const database = URL.canParse(databaseUrl) ? new URL(databaseUrl) : undefined;
@@ -60,6 +70,8 @@ export const config = {
   port: int(process.env.API_PORT, 4000),
   apiOrigin: process.env.API_ORIGIN ?? 'http://localhost:3000',
   sessionTtlDays: int(process.env.SESSION_TTL_DAYS, 30),
+  registrationEnabled: boolean(process.env.REGISTRATION_ENABLED ?? 'true', 'REGISTRATION_ENABLED'),
+  trustedProxies,
   sandboxChannel,
   bilibili,
   notificationKey,

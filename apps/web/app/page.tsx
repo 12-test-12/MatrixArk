@@ -46,6 +46,11 @@ function SignIn({ onSession, onClose, initialError }: {
   const [forgotOpen, setForgotOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const action = useAction();
+  const registration = useResource<{ registrationEnabled: boolean }>('/auth/options');
+  const registrationEnabled = registration.data?.registrationEnabled === true;
+  useEffect(() => {
+    if (registration.data && !registrationEnabled) setRegistering(false);
+  }, [registration.data, registrationEnabled]);
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
     dialog.current?.querySelector('input')?.focus();
@@ -55,7 +60,16 @@ function SignIn({ onSession, onClose, initialError }: {
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (registering && !String(fields.workspaceName ?? '').trim()) delete fields.workspaceName;
     void action.run(async () => {
-      const session = await post<Session>(registering ? '/auth/register' : '/auth/login', fields);
+      let session: Session;
+      try {
+        session = await post<Session>(registering ? '/auth/register' : '/auth/login', fields);
+      } catch (error) {
+        if (registering && error instanceof ApiError && error.status === 403) {
+          setRegistering(false);
+          registration.refresh();
+        }
+        throw error;
+      }
       dialog.current?.close();
       onSession(session);
     });
@@ -63,7 +77,7 @@ function SignIn({ onSession, onClose, initialError }: {
   function toggle() {
     action.reset();
     setForgotOpen(false);
-    setRegistering(!registering);
+    setRegistering(registrationEnabled && !registering);
   }
   return <dialog ref={dialog} className="auth-dialog" aria-labelledby="auth-title" onClose={onClose}
     {...({ closedby: action.busy ? 'none' : 'any' } as any)}
@@ -105,16 +119,18 @@ function SignIn({ onSession, onClose, initialError }: {
     </form>
     {!registering && forgotOpen && (
       <div className="auth-help" role="note">
-        当前工作台未启用自动找回邮件。如需重置密码，请联系工作室管理员在数据库/部署端更新凭据，或使用新邮箱重新注册加入工作室。
+        当前工作台未启用自动找回邮件。如需重置密码，请联系部署管理员处理。
       </div>
     )}
     <div className="auth-switch">
-      {registering ? '已有账号？' : '还没有账号？'}
-      <button type="button" className="text-button" onClick={toggle} disabled={action.busy}>
+      {registering ? '已有账号？' : registrationEnabled ? '还没有账号？'
+        : registration.loading ? '正在查询注册状态…' : registration.error ? '暂时无法查询注册状态。' : '当前暂未开放新账号注册。'}
+      {(registering || registrationEnabled) && <button type="button" className="text-button" onClick={toggle} disabled={action.busy}>
         {registering ? '返回登录' : '创建账号'}
-      </button>
+      </button>}
+      {registration.error && <button type="button" className="text-button" onClick={registration.refresh}>重试</button>}
       {!registering && <>
-        <span aria-hidden="true">·</span>
+        {(registrationEnabled || registration.error) && <span aria-hidden="true">·</span>}
         <button type="button" className="text-button" onClick={() => setForgotOpen(!forgotOpen)} disabled={action.busy}>
           忘记密码？
         </button>

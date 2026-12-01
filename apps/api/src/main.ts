@@ -7,6 +7,7 @@ import { config } from './config';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { abortOnError: false });
+  app.getHttpAdapter().getInstance().set('trust proxy', config.trustedProxies.length ? config.trustedProxies : false);
   app.setGlobalPrefix('api');
   app.use(cookieParser());
   app.enableCors({ origin: config.apiOrigin, credentials: true });
