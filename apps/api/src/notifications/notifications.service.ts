@@ -322,14 +322,13 @@ export class NotificationsService {
       },
     });
     if (status !== 'pending') {
-      const reminderLabel = {
-        assignment_changed: '任务分工提醒',
-        handoff_ready: '交接提醒',
-        overdue_reminder: simulated ? ' 2 分钟未回填提醒' : '4 小时未回填提醒',
-      }[delivery.kind];
-      const eventReason = status === 'sent'
-        ? simulated ? `已模拟${reminderLabel}` : `${reminderLabel}已送达`
-        : reason;
+      // 每种提醒的正式与模拟说明各自写全，避免靠拼接前缀掩盖类型或时长。
+      const sentText = {
+        assignment_changed: ['已模拟任务分工提醒', '任务分工提醒已送达'],
+        handoff_ready: ['已模拟交接提醒', '交接提醒已送达'],
+        overdue_reminder: ['已模拟 2 分钟未回填提醒', '4 小时未回填提醒已送达'],
+      }[delivery.kind][simulated ? 0 : 1];
+      const eventReason = status === 'sent' ? sentText : reason;
       await tx.taskEvent.create({
         data: { workspaceId: delivery.workspaceId, taskId: delivery.taskId, kind: 'reminder', reason: eventReason,
           details: { deliveryId: delivery.id, kind: delivery.kind, status, ...(simulated && { simulated: true }) } },
