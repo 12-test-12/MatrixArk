@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { identityFixture } from './identity-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,7 @@ function matches(row, where = {}) {
   return Object.entries(where).every(([key, value]) => {
     if (key === 'workspace' || value === undefined) return true;
     if (value && typeof value === 'object' && !(value instanceof Date)) {
+      if ('in' in value && !value.in.includes(row[key] ?? '')) return false;
       if ('not' in value && row[key] === value.not) return false;
       if ('gt' in value && !(row[key] > value.gt)) return false;
       if ('lte' in value && !(row[key] <= value.lte)) return false;
@@ -62,12 +64,14 @@ async function setup(t) {
     },
   });
   const db = {
+    ...identityFixture(),
     oAuthState: model(fixture.states, { consumedAt: null, pendingGrantCiphertext: null, createdAt: new Date() }),
     channelAccount: model(fixture.accounts, { archivedAt: null }),
     membership: { findUnique: async () => ({ role: fixture.role }) },
     platformAppSetting: { findUnique: async () => undefined },
-    publishTask: { findFirst: async () => fixture.dispatching ? { id: 'dispatching-task' } : null },
-    $queryRaw: async () => [],
+    publishTask: { findFirst: async () => fixture.dispatching ? { id: 'dispatching-task' } : null,
+      findMany: async () => [], updateMany: async () => ({ count: 0 }) },
+    $queryRaw: async () => [{ now: new Date() }],
     async $transaction(run) {
       if (Array.isArray(run)) return Promise.all(run);
       const accounts = structuredClone(fixture.accounts), states = structuredClone(fixture.states);
@@ -112,6 +116,25 @@ test('OAuth callback stores encrypted pending credentials; confirmation is requi
   assert.equal(accounts.get(id).externalId, 'openid-one');
   assert.equal(states.get(pending.id).pendingGrantCiphertext, null);
   await assert.rejects(() => service.confirm('ws-1', 'user-1', pending.id, false), /已过期、取消或已保存/);
+});
+
+test('同一 OpenID 在不同应用分别保存，续期只更新当前应用的档案', async t => {
+  const { service, accounts, authorize } = await setup(t);
+  const originalAppId = config.bilibili.clientId;
+  t.after(() => { config.bilibili.clientId = originalAppId; });
+  let pending = (await authorize()).pending;
+  const first = await service.confirm('ws-1', 'user-1', pending.id, false);
+  config.bilibili.clientId = 'second-app-fixture';
+  pending = (await authorize()).pending;
+  const second = await service.confirm('ws-1', 'user-1', pending.id, false);
+  assert.notEqual(first.id, second.id);
+  assert.equal(accounts.get(first.id).externalId, accounts.get(second.id).externalId);
+  assert.equal(accounts.get(first.id).identityIssuer, originalAppId);
+  assert.equal(accounts.get(second.id).identityIssuer, 'second-app-fixture');
+  config.bilibili.clientId = originalAppId;
+  pending = (await authorize()).pending;
+  assert.equal((await service.confirm('ws-1', 'user-1', pending.id, false)).id, first.id);
+  assert.equal(accounts.size, 2);
 });
 
 test('same nickname and selected UID cannot merge identities; separate save preserves the UID record and history', async (t) => {

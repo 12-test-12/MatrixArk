@@ -101,6 +101,10 @@ export class TasksService {
     return this.dispatcher.dispatchDue(...args);
   }
 
+  queueReceiptCheck(...args: Parameters<TaskReceiptService['queueReceiptCheck']>) {
+    return this.receipts.queueReceiptCheck(...args);
+  }
+
   pollAutomaticResults(...args: Parameters<TaskReceiptService['pollAutomaticResults']>) {
     return this.receipts.pollAutomaticResults(...args);
   }

@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { identityFixture } from './identity-fixture.mjs';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 
@@ -31,7 +32,7 @@ function setup() {
     kind, platforms: ['bilibili'], contentPolicy: { supportsVideo: kind !== 'official', validate() {} },
     supportsMetrics: kind === 'official', create: () => ({ kind }),
   })));
-  const tx = { publishTask: { findFirst: async ({ where }) => where.variantId ? existingTask : busy ? { id: 'unfinished' } : null } };
+  const tx = { ...identityFixture(), publishTask: { findFirst: async ({ where }) => where.variantId ? existingTask : busy ? { id: 'unfinished' } : null } };
   const profiles = { requireVerified: async (...args) => {
     calls.push(args); if (!browserReady) throw new (await import('@nestjs/common')).ConflictException('Profile 不可用');
   } };

@@ -4,6 +4,7 @@ import { Prisma, type PublishResult, type PublishTask, type Role } from '@prisma
 import { randomInt } from 'node:crypto';
 import type { z } from 'zod';
 import { isUnverifiedBilibiliAccount } from '../../accounts/publish-account';
+import { accountPublicationIdentity, lockIdentityKeys, publicationTarget, reconcilePublicationSlots, requirePublicationTask } from '../../accounts/account-identity';
 import { PrismaService } from '../../prisma/prisma.service';
 import { bilibiliAuthorizationRequired, hasApproval, presentTask, publishableVariant, receiptSnapshot, requireHandoff, taskRelations } from '../domain/task-policy';
 import { transitionTask } from '../domain/task-transition';
@@ -49,23 +50,36 @@ export class TaskCommandService {
       if (input.assigneeId) await this.assignments.requireCandidate(tx, workspaceId, input.assigneeId);
       const variants = await tx.variant.findMany({ where: variantScope, include: publishableVariant });
       const accounts = await tx.channelAccount.findMany({ where: accountScope });
+      const identities = new Map(await Promise.all(accounts.map(async account => [account.id, await accountPublicationIdentity(tx, account)] as const)));
+      const bindings = [...new Map([...identities.values()].flatMap(identity => identity.binding ? [[identity.binding.identityKey, identity.binding] as const] : [])).values()];
+      await lockIdentityKeys(tx, bindings);
+      for (const binding of bindings) await reconcilePublicationSlots(tx, binding, variantIds);
       const platforms = new Set(variants.map(({ platform }) => platform));
       const accountPlatforms = new Set(accounts.map(({ platform }) => platform));
       if (platforms.size !== accountPlatforms.size || [...platforms].some((platform) => !accountPlatforms.has(platform))) {
         throw new BadRequestException('每个平台版本都需要同平台账号，每个账号也需要同平台版本');
       }
 
-      const previous = await tx.publishTask.findMany({
-        where: { workspaceId, variantId: { in: variantIds }, accountId: { in: accountIds } },
+      const history = await tx.publishTask.findMany({
+        where: { workspaceId, variantId: { in: variantIds }, OR: [{ accountId: { in: accountIds } },
+          ...(bindings.length ? [{ publicationIdentityKey: { in: bindings.map(binding => binding.identityKey) } }] : [])] },
+        include: { account: { select: { channelKind: true } } },
       });
-      for (const task of previous) {
-        const requested = input.accountModes?.[task.accountId];
-        const account = accounts.find((account) => account.id === task.accountId)!;
-        const channel = task.executionChannel ?? account.channelKind;
+      const previous: typeof history = [];
+      const existingPairs = new Set<string>();
+      for (const account of accounts) for (const variant of variants.filter(variant => variant.platform === account.platform)) {
+        const target = await publicationTarget(tx, account, variant.id);
+        if (target.reason) throw new ConflictException(target.reason);
+        const task = history.find(task => task.id === target.slot?.taskId)
+          ?? history.find(task => task.accountId === account.id && task.variantId === variant.id);
+        if (!task) continue;
+        const requested = input.accountModes?.[account.id];
+        const channel = task.executionChannel ?? task.account.channelKind;
         const previousMode = task.selectedMode ?? (channel === 'official' ? 'official_api' : channel === 'sandbox' ? 'sandbox' : 'manual_handoff');
         if (requested && requested !== previousMode) throw new ConflictException('该版本与账号已有其他发布方式的任务，请先核对原任务，不能切换方式重复投稿');
+        existingPairs.add(`${account.id}:${variant.id}`);
+        if (!previous.some(row => row.id === task.id)) previous.push(task);
       }
-      const existingPairs = new Set(previous.map(({ accountId, variantId }) => `${accountId}:${variantId}`));
       const now = await databaseTime(tx);
       const { trialOwnerId } = await tx.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { trialOwnerId: true } });
       const pending: (Prisma.PublishTaskCreateManyInput & { jitterSeconds?: number })[] = [];
@@ -73,6 +87,7 @@ export class TaskCommandService {
       const jitterEnabled = Boolean(input.jitter?.enabled);
       const minJitter = input.jitter?.minSeconds ?? 30;
       const maxJitter = input.jitter?.maxSeconds ?? 180;
+      const pendingIdentities = new Map<string, string>();
       for (const variant of variants) {
         const targets = accounts.filter(({ id, platform }) =>
           platform === variant.platform && !existingPairs.has(`${id}:${variant.id}`));
@@ -80,6 +95,17 @@ export class TaskCommandService {
         if (!hasApproval(variant)) throw new ConflictException('版本需要有效审核');
         for (const account of targets) {
           const selectedMode = input.accountModes?.[account.id] ?? null;
+          const identityKey = identities.get(account.id)?.binding?.identityKey;
+          if (identityKey) {
+            const pair = `${identityKey}:${variant.id}`;
+            const effectiveMode = selectedMode ?? (account.channelKind === 'official' ? 'official_api' : account.channelKind === 'sandbox' ? 'sandbox' : 'manual_handoff');
+            if (pendingIdentities.has(pair)) {
+              if (pendingIdentities.get(pair) !== effectiveMode) throw new ConflictException('同一可信身份、同一版本不能在同批次选择不同发布方式');
+              await this.platforms.requireReady(tx, account, variant, now, Boolean(trialOwnerId), selectedMode);
+              continue;
+            }
+            pendingIdentities.set(pair, effectiveMode);
+          }
           await this.platforms.requireReady(tx, account, variant, now, Boolean(trialOwnerId), selectedMode);
           let jitterSeconds = 0;
           if (jitterEnabled && pending.length > 0) {
@@ -95,6 +121,7 @@ export class TaskCommandService {
             variantContentHash: variant.contentHash,
             requiresHumanPublish: variant.approval?.source === 'policy',
             selectedMode,
+            publicationIdentityKey: identityKey ?? null,
             ...(input.assigneeId && { proposedAssigneeId: input.assigneeId, assignedById: userId, assignedAt: now,
               assignmentStatus: 'pending', assignmentVersion: 1, assignmentNote: '创建任务时指定执行人' }),
             idempotencyKey: idempotencyKey({ accountId: account.id, variantId: variant.id, hash: variant.contentHash }),
@@ -108,6 +135,7 @@ export class TaskCommandService {
           data: pending.map(({ jitterSeconds: _jitter, ...row }) => row),
         })
         : [];
+      for (const binding of bindings) await reconcilePublicationSlots(tx, binding, variantIds);
       if (created.length) {
         if (input.assigneeId) await this.notifications.enqueueAssignment(tx, created, now);
         const jitterByKey = new Map(pending.map((row) => [row.idempotencyKey, row.jitterSeconds ?? 0]));
@@ -146,12 +174,14 @@ export class TaskCommandService {
     return this.prisma.$transaction(async (tx) => {
       const source = await tx.publishTask.findFirst({
         where: { id, workspaceId },
-        select: { variantId: true, accountId: true, variant: { select: { manuscriptId: true } } },
+        select: { variantId: true, accountId: true, account: { select: { platform: true } }, variant: { select: { manuscriptId: true } } },
       });
       if (!source || !(await lockRow(tx, 'manuscript', workspaceId, source.variant.manuscriptId))
         || !(await lockRow(tx, 'variant', workspaceId, source.variantId))
-        || !(await lockRow(tx, 'account', workspaceId, source.accountId))
-        || !(await lockRow(tx, 'task', workspaceId, id))) throw new NotFoundException('任务不存在');
+        || !(await lockRow(tx, 'account', workspaceId, source.accountId))) throw new NotFoundException('任务不存在');
+      const identity = await accountPublicationIdentity(tx, { id: source.accountId, workspaceId, platform: source.account.platform });
+      if (identity.binding) await lockIdentityKeys(tx, [identity.binding]);
+      if (!(await lockRow(tx, 'task', workspaceId, id))) throw new NotFoundException('任务不存在');
       const task = await tx.publishTask.findUniqueOrThrow({
         where: { id },
         include: {
@@ -160,6 +190,7 @@ export class TaskCommandService {
         }
       });
       if (task.status !== expected[operation]) throw new ConflictException('任务状态已变化，或尚未确认平台未受理');
+      await requirePublicationTask(tx, task.account, task);
       const now = await databaseTime(tx);
       if (scheduledAt <= now) throw new BadRequestException('请选择未来的计划时间');
       if (!hasApproval(task.variant) || task.variant.contentHash !== task.variantContentHash) {

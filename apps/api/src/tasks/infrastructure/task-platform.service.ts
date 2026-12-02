@@ -3,8 +3,10 @@ import { BadGatewayException, BadRequestException, ConflictException, Inject, In
 import { PUBLISH_MODES } from '@matrixark/shared';
 import type { ChannelAccount, ChannelKind, Platform, Prisma } from '@prisma/client';
 import { resolveAccountCapabilities } from '../../accounts/account-capabilities';
+import { publicationTarget } from '../../accounts/account-identity';
 import { extractBilibiliUid, isUnverifiedBilibiliAccount } from '../../accounts/publish-account';
 import { LocalBrowserProfiles } from '../../accounts/local-browser-profiles';
+import type { BrowserStatusResult, BrowserStatusTarget } from '../../accounts/bilibili-browser-status';
 import { StorageService } from '../../content/storage.service';
 import { browserDraft } from '../application/browser-draft';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -146,6 +148,9 @@ export class TaskPlatformService {
 
   async requireReady(tx: Prisma.TransactionClient, account: ChannelAccount, variant: PublishableVariant,
     now: Date, trial: boolean, mode?: string | null, taskId?: string) {
+    const target = await publicationTarget(tx, account, variant.id);
+    if (target.reason) throw new ConflictException(target.reason);
+    if (target.slot && target.slot.taskId !== taskId) throw new ConflictException('同一可信身份与版本已有任务，请查看原任务，避免重复发布');
     const channel = this.requireAvailableAccount(account, variant, now, trial, mode);
     // 旧客户端继续由 Worker 检查应用；显式选择方式时在创建前完成预检。
     if (mode) await this.requireApplication(tx, account, channel);
@@ -163,7 +168,11 @@ export class TaskPlatformService {
   }
 
   async publishOptions(tx: Prisma.TransactionClient, account: ChannelAccount, variant: PublishableVariant, now: Date, trial: boolean) {
-    const existing = await tx.publishTask.findFirst({ where: { accountId: account.id, variantId: variant.id },
+    const target = await publicationTarget(tx, account, variant.id);
+    if (target.reason) return { accountId: account.id, variantId: variant.id, recommended: null,
+      modes: PUBLISH_MODES.map(mode => ({ mode, available: false, reason: target.reason })) };
+    const existing = await tx.publishTask.findFirst({ where: target.slot?.taskId ? { id: target.slot.taskId, workspaceId: account.workspaceId }
+      : { accountId: account.id, variantId: variant.id },
       select: { id: true, status: true, selectedMode: true, executionChannel: true } });
     const previousChannel = existing?.executionChannel;
     if (existing) return { accountId: account.id, variantId: variant.id, recommended: null, existingTaskId: existing.id,
@@ -275,6 +284,27 @@ export class TaskPlatformService {
     const metrics = await adapter.fetchMetrics(remoteId, { credentials });
     if (!metrics) throw new BadGatewayException(platform.errors.missingMetrics);
     return metrics;
+  }
+
+  async fetchBrowserStatuses(account: ChannelAccount, targets: BrowserStatusTarget[]): Promise<BrowserStatusResult[]> {
+    const error = (message: string) => targets.map(({ taskId }) => ({ taskId, error: message }));
+    if (!this.profiles?.enabled) return error('本机未启用浏览器，暂不能自动核对发布状态');
+    const uid = extractBilibiliUid(account.externalId);
+    if (!this.browserAccount(account) || !uid || account.archivedAt || !account.authCheckedAt) {
+      return error('发布账号不可用或身份未核验，请人工核对');
+    }
+    const now = await databaseTime(this.prisma);
+    const publishing = await this.prisma.publishTask.findFirst({ where: {
+      selectedMode: 'browser_auto',
+      OR: [{ status: 'dispatching' }, { status: 'scheduled', scheduledAt: { lte: now },
+        account: { tasks: { none: { status: { in: ['dispatching', 'handed_off', 'unknown', 'submitted', 'under_review'] } } } } }],
+    }, select: { id: true } });
+    if (publishing) return error('到期投稿优先执行，状态核对已延后');
+    try {
+      return await this.profiles.readPublicationStatuses(account.workspaceId, account.id, uid, targets);
+    } catch {
+      return error('状态核对暂不可用：浏览器被占用、登录失效或平台查询异常，请检查后重试');
+    }
   }
 
   async fetchStatus(account: ChannelAccount, executionChannel: ChannelKind, trial: boolean, receipt: PublishReceipt, now: Date) {

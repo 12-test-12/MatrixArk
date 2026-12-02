@@ -312,6 +312,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
   const detail = useResource<TaskDetail>(path, 5_000);
   const recordAction = useAction();
   const browserAction = useAction();
+  const receiptAction = useAction();
   const [browserResult, setBrowserResult] = useState<BrowserOpenResult | null>(null);
   const task = detail.data;
   const recordable = Boolean(task && canExecuteTask(task, userId, role));
@@ -380,9 +381,25 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
           : automated ? '到计划时间后，系统将提交已审版本，并查询平台回执。'
             : '到计划时间后，系统将生成已审交接包。'}</p>
       </div>}
-      {task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status) && <p className="feedback" role="status">
-        投稿已提交，尚未确认发布。系统不会自动查询后续审核状态；请到平台核对，确认作品已发布后在下方「核对发布结果」保存作品链接或截图。
-      </p>}
+      {task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status) && <div className="task-section form-stack">
+        <h3><RefreshCw size={17} aria-hidden="true" />平台状态核对</h3>
+        <p className="muted small">投稿已提交，系统会在本机浏览器空闲时自动核对审核结果。查询异常不会重新投稿；也可在平台确认后凭链接或截图人工核对。</p>
+        <dl className="task-meta">
+          <div><dt>最近核对</dt><dd>{task.receiptCheckedAt ? formatTime(task.receiptCheckedAt) : '尚未核对'}</dd></div>
+          <div><dt>下次核对</dt><dd>{task.receiptNextCheckAt ? formatTime(task.receiptNextCheckAt)
+            : !task.result?.remoteId ? '缺少作品号，请人工核对' : task.receiptCheckedAt ? '自动核对已停止，可手动请求核对' : '等待首次核对'}</dd></div>
+        </dl>
+        {task.receiptCheckError && <p className="feedback" role="status">{task.receiptCheckError}</p>}
+        {recordable && !trial && task.result?.remoteId && <button type="button" className="button compact" disabled={receiptAction.busy}
+          onClick={() => void receiptAction.run(async () => {
+            await post(path + '/receipt-check', {});
+            detail.refresh();
+          }, '已排入状态核对队列，浏览器空闲时执行。')}>
+          {receiptAction.busy ? '正在请求…' : '立即核对平台状态'}
+        </button>}
+        <Feedback error={receiptAction.error} />
+        {receiptAction.notice && <p className="muted small" role="status">{receiptAction.notice}</p>}
+      </div>}
       {task.selectedMode === 'browser_auto' && task.status === 'handed_off' && <p className="feedback" role="status">
         自动投稿在提交前转为人工处理；请核对浏览器中的提示，完成验证后人工确认投稿并回填结果。
       </p>}
@@ -469,7 +486,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
           {task.notificationDeliveries.map((delivery) => <div key={delivery.id}>
             <dt>{delivery.kind === 'assignment_changed' ? '任务分工提醒'
               : delivery.kind === 'handoff_ready' ? '交接提醒'
-                : delivery.kind === 'publish_succeeded' ? '自动投稿结果提醒（已提交）'
+                : delivery.kind === 'publish_succeeded' ? '自动投稿结果提醒（已提交／已发布）'
                   : delivery.kind === 'publish_failed' ? '自动投稿失败提醒'
                     : delivery.kind === 'publish_unknown' ? '自动投稿待核实提醒'
                       : trial ? '2 分钟未回填提醒' : '4 小时未回填提醒'}</dt>

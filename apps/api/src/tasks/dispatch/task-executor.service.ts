@@ -3,6 +3,7 @@ import { assertTransition } from '@matrixark/shared';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, type PublishTask } from '@prisma/client';
 import { AccountRiskService } from '../../accounts/account-risk.service';
+import { publicationTarget } from '../../accounts/account-identity';
 import { config } from '../../config';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -49,7 +50,11 @@ export class TaskExecutorService {
         },
         select: { id: true },
       });
-      return Boolean(lease) && (task.attempts === 0 || !await hasLateAcceptance(this.prisma, task.id));
+      if (!lease) return false;
+      const target = await publicationTarget(this.prisma, account, task.variantId);
+      if (target.reason || (task.publicationIdentityKey && (!target.binding || target.binding.identityKey !== task.publicationIdentityKey))
+        || (target.binding && target.slot?.taskId !== task.id)) return false;
+      return task.attempts === 0 || !await hasLateAcceptance(this.prisma, task.id);
     };
     const execution = browserAuto ? undefined : await this.platforms.createExecution(claim, beforeSubmit);
 

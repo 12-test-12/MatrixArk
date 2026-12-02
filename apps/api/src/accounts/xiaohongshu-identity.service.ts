@@ -3,6 +3,7 @@ import { BadGatewayException, ConflictException, Injectable, NotFoundException }
 import { z } from 'zod';
 import { config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
+import { recordVerifiedIdentity } from './account-identity';
 import { readPlatformApp, workspacePlatformApp } from './platform-app';
 import { MatrixGroupsService } from './matrix-groups.service';
 
@@ -169,8 +170,10 @@ export class XiaohongshuIdentityService {
       const validGroupId = groupId === undefined
         ? undefined : await this.groups.assertWorkspaceGroup(tx, workspaceId, groupId);
       const scope = { workspaceId, platform: 'xiaohongshu' as const, archivedAt: null };
-      const existing = await tx.channelAccount.findFirst({ where: { ...scope, externalId: identity.open_id } });
+      const existing = await tx.channelAccount.findFirst({ where: { ...scope, externalId: identity.open_id, identityIssuer: { in: [appId, ''] } },
+        orderBy: { identityIssuer: 'desc' } });
       const verified = { authCheckedAt: new Date(), authAuthorizedBy: userId, authScope: ['basic_info'], accessMethod: 'qr_login' as const,
+        identityIssuer: appId,
         ...(validGroupId !== undefined && { groupId: validGroupId }) };
       if (existing) {
         const identityOnly = existing.channelKind === 'official' && existing.authStatus === 'pending'
@@ -179,6 +182,8 @@ export class XiaohongshuIdentityService {
         await tx.channelAccount.update({ where: { id: existing.id }, data: {
           ...verified, ...(identityOnly && { channelKind: 'manual', authStatus: 'active' }),
         } });
+        await recordVerifiedIdentity(tx, { id: existing.id, workspaceId, platform: 'xiaohongshu' }, userId,
+          { subjectType: 'openid', issuer: appId, subject: identity.open_id, source: 'xiaohongshu_oauth' });
         return true;
       }
       // 唯一索引包含已归档账号，取名时必须一并避开，否则同名昵称会撞唯一键报 500。
@@ -188,9 +193,11 @@ export class XiaohongshuIdentityService {
       const nickname = Array.from(identity.nickname).slice(0, 50).join('');
       let displayName = nickname;
       for (let suffix = 2; names.has(displayName); suffix++) displayName = `${nickname} (${suffix})`;
-      await tx.channelAccount.create({
+      const created = await tx.channelAccount.create({
         data: { ...scope, ...verified, channelKind: 'manual', authStatus: 'active', displayName, externalId: identity.open_id },
       });
+      await recordVerifiedIdentity(tx, { id: created.id, workspaceId, platform: 'xiaohongshu' }, userId,
+        { subjectType: 'openid', issuer: appId, subject: identity.open_id, source: 'xiaohongshu_oauth' });
       return true;
     });
   }

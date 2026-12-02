@@ -143,7 +143,8 @@ export class BilibiliOAuthService {
         return null;
       }
       const existing = await this.prisma.channelAccount.findFirst({
-        where: { workspaceId, platform: 'bilibili', externalId: grant.openid }, select: { id: true, archivedAt: true },
+        where: { workspaceId, platform: 'bilibili', externalId: grant.openid, identityIssuer: { in: [grant.appId, ''] } },
+        orderBy: { identityIssuer: 'desc' }, select: { id: true, archivedAt: true },
       });
       // 仅同一 openid 的原档案可直接续期；UID、昵称和用户选择不构成映射证据。
       return { id: record.id, accountId: record.accountId, openid: grant.openid, name: grant.name, scopes: grant.scopes,

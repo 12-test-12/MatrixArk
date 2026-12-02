@@ -100,6 +100,13 @@ BEGIN
     AND has_table_privilege('matrixark_app', '"WorkerHeartbeat"', 'INSERT')
     AND has_table_privilege('matrixark_app', '"WorkerHeartbeat"', 'UPDATE')
     AND NOT has_table_privilege('matrixark_app', '"WorkerHeartbeat"', 'DELETE'), 'WorkerHeartbeat privileges are incorrect';
+  ASSERT has_table_privilege('matrixark_app', '"AccountIdentityBinding"', 'INSERT')
+    AND has_table_privilege('matrixark_app', '"AccountIdentityBinding"', 'UPDATE')
+    AND NOT has_table_privilege('matrixark_app', '"AccountIdentityBinding"', 'DELETE'), 'Identity evidence must be append only';
+  ASSERT has_table_privilege('matrixark_app', '"PublicationSlot"', 'SELECT')
+    AND has_table_privilege('matrixark_app', '"PublicationSlot"', 'INSERT')
+    AND has_table_privilege('matrixark_app', '"PublicationSlot"', 'UPDATE')
+    AND NOT has_table_privilege('matrixark_app', '"PublicationSlot"', 'DELETE'), 'Publication slot privileges are incorrect';
   IF current_database() = 'matrixark_upgrade_test' THEN
     ASSERT EXISTS (SELECT 1 FROM "PublishTask" t JOIN "TaskEvent" e ON e."taskId" = t.id
       WHERE t.id = 'legacy-task' AND t.status = 'paused' AND t."idempotencyKey" = 'legacy-key'
@@ -118,4 +125,4 @@ done
 
 # CI builds the API first; local checks can reuse matching generated clients without replacing an in-use Windows DLL.
 STORAGE_LOCAL_DIR="$cluster/storage" PUBLIC_BASE_URL=http://127.0.0.1 SANDBOX_CHANNEL=false STORAGE_DRIVER=local \
-  node --test --test-concurrency=1 apps/api/test/platform-policies.test.mjs apps/api/test/variant-snapshot.test.mjs apps/api/test/manual-handoff.test.mjs apps/api/test/worker-fairness.test.mjs apps/api/test/automation.test.mjs apps/api/test/browser-auto-db.test.mjs
+  node --test --test-concurrency=1 apps/api/test/platform-policies.test.mjs apps/api/test/variant-snapshot.test.mjs apps/api/test/manual-handoff.test.mjs apps/api/test/worker-fairness.test.mjs apps/api/test/automation.test.mjs apps/api/test/browser-auto-db.test.mjs apps/api/test/account-identity-db.test.mjs
