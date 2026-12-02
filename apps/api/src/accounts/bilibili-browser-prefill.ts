@@ -248,14 +248,15 @@ const readArticle = `(element) => {
     : (node.content || []).map(textOf).join('');
   const walk = node => {
     if (['image', 'enhancedImage'].includes(node.type)) images.push({
-      status: node.attrs?.status ?? 1, url: node.attrs?.['data-url'] || node.attrs?.src || ''
+      status: node.attrs?.status ?? 1, url: node.attrs?.['data-url'] || node.attrs?.src || '',
+      message: typeof node.attrs?.message === 'string' ? node.attrs.message : ''
     });
     (node.content || []).forEach(walk);
   };
   walk(doc);
   return { text: (doc.content || []).filter(node => node.type === 'paragraph').map(textOf).join('\\n').trim(), images };
 }`;
-type ArticleState = { text: string; images: { status: number; url: string }[] };
+type ArticleState = { text: string; images: { status: number; url: string; message: string }[] };
 const uploadedImage = (url: string) => {
   try { const parsed = new URL(url); return ['http:', 'https:'].includes(parsed.protocol)
     && parsed.hostname.endsWith('.hdslb.com') && parsed.pathname.startsWith('/bfs/'); } catch { return false; }
@@ -265,27 +266,57 @@ async function articleState(editor: LocatorLike): Promise<ArticleState | null> {
   return editor.evaluate ? await editor.evaluate(readArticle) as ArticleState | null : null;
 }
 
+// 只移除本轮失败占位，保留已上传的图片、顺序和正文；上传结果不明时禁止重传。
+const removeFailedArticleImage = `(element, { index, uploaded }) => {
+  const editor = element.editor, images = [];
+  if (!editor?.state?.doc || !editor.view) return false;
+  editor.state.doc.descendants((node, position) => {
+    if (['image', 'enhancedImage'].includes(node.type.name)) images.push({ node, position });
+  });
+  if (images.length !== index + 1 || images[index].node.attrs.status !== 2
+    || images.slice(0, index).some(({ node }, i) => node.attrs.status !== 1
+      || (node.attrs['data-url'] || node.attrs.src || '') !== uploaded[i])) return false;
+  const failed = images[index];
+  editor.view.dispatch(editor.state.tr.delete(failed.position, failed.position + failed.node.nodeSize));
+  return true;
+}`;
+
 async function prepareArticleImages(page: PrefillPageLike, roots: FrameLike[], editor: LocatorLike,
   draft: BilibiliBrowserDraft): Promise<string | null> {
   try {
     if (!page.waitForEvent || !editor.evaluate) return '投稿页不支持可靠的图片上传，请人工插入后核对';
     for (let index = 0; index < draft.imagePaths.length; index++) {
-      await editor.evaluate('(element) => element.editor.commands.focus("end")');
       const toolbar = await findClickable(roots, ['eva3-toolbar-image']);
       if (!toolbar?.click) return '未找到正文图片上传工具，请人工处理';
-      // 必须先接住临时文件框；B 站选择文件后立即移除 input，不能靠固定 input 选择器。
-      const chooser = page.waitForEvent('filechooser', { timeout: 5_000 });
-      void chooser.catch(() => undefined);
-      await toolbar.click({ timeout: 3_000 });
-      await (await chooser).setFiles([draft.imagePaths[index]!], { timeout: 10_000 });
-      let ready = false;
-      for (let round = 0; round < 120; round++) {
-        const state = await articleState(editor);
-        if (!state || state.images.some(image => image.status === 2)) return `第 ${index + 1} 张正文图片上传失败，请人工核对`;
-        if (state.images.length === index + 1 && state.images.every(image => image.status === 1 && uploadedImage(image.url))) {
-          ready = true; break;
+      let ready = false, polls = 120;
+      for (let attempt = 0; attempt < 3 && !ready; attempt++) {
+        await editor.evaluate('(element) => element.editor.commands.focus("end")');
+        // 必须先接住临时文件框；B 站选择文件后立即移除 input，不能靠固定 input 选择器。
+        const chooser = page.waitForEvent('filechooser', { timeout: 5_000 });
+        void chooser.catch(() => undefined);
+        await toolbar.click({ timeout: 3_000 });
+        await (await chooser).setFiles([draft.imagePaths[index]!], { timeout: 10_000 });
+        while (polls-- > 0) {
+          const state = await articleState(editor);
+          if (!state) return '无法读取正文图片上传状态，未继续投稿';
+          const failed = state.images.find(image => image.status === 2);
+          if (failed) {
+            const message = failed.message.replace(/\s+/gu, ' ').trim().slice(0, 300);
+            const error = `第 ${index + 1} 张正文图片上传失败${message ? `（${message}）` : ''}，请人工核对`;
+            if (attempt === 2 || polls <= 0
+              || /验证码|captcha|滑块|安全验证|人机|风险校验|登录|授权|不支持|格式|大小|尺寸|分辨率|上限|最多|超出|违规|限制|文件损坏/iu.test(message)
+              || !await editor.evaluate(removeFailedArticleImage, {
+                index, uploaded: state.images.slice(0, index).map(image => image.url),
+              })) return error;
+            await page.waitForTimeout?.(1_000);
+            break;
+          }
+          if (state.images.length === index + 1 && state.images.every(image => image.status === 1 && uploadedImage(image.url))) {
+            ready = true; break;
+          }
+          await page.waitForTimeout?.(500);
         }
-        await page.waitForTimeout?.(500);
+        if (polls <= 0 && !ready) break;
       }
       if (!ready) return `第 ${index + 1} 张正文图片上传未完成，已停止准备投稿`;
     }

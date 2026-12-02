@@ -11,11 +11,17 @@ const { TaskPlatformService } = await import('../dist/tasks/infrastructure/task-
 
 const article = { taskId: 'task', kind: 'article', title: '标题', body: '正文', tags: [], imagePaths: [] };
 function page(t, { payload = { code: 0, data: { id: 123 } }, before = '', after = '', missing = '', clickError = false,
-  kind = 'article', upload = '上传完成', modern = false, imageFailure = false } = {}) {
+  kind = 'article', upload = '上传完成', modern = false, imageFailure = false, imageFailures = {},
+  imageMessage = '', imagePending = false, afterImageFailure } = {}) {
   const events = new EventEmitter();
   let clicked = 0, clock = 0, title = '', coverReady = false, doc = { type: 'doc', content: [] };
-  const files = [], buttons = [];
-  const editor = { commands: { setContent(value) { doc = value; return true; }, focus() { return true; } }, getJSON: () => doc };
+  const files = [], buttons = [], uploads = new Map();
+  const editor = { commands: { setContent(value) { doc = value; return true; }, focus() { return true; } }, getJSON: () => doc,
+    state: { doc: { descendants(visit) {
+      doc.content.forEach((node, position) => visit({ ...node, type: { name: node.type }, nodeSize: 1 }, position));
+    } }, tr: { delete: position => ({ position }) } },
+    view: { dispatch: ({ position }) => doc.content.splice(position, 1) },
+  };
   t.mock.method(Date, 'now', () => clock);
   return Object.assign(events, {
     goto: async () => {}, frames: () => [],
@@ -24,8 +30,12 @@ function page(t, { payload = { code: 0, data: { id: 123 } }, before = '', after 
     files, buttons, document: () => doc, clearCover: () => { coverReady = false; },
     waitForEvent: async () => ({ setFiles: async paths => {
       files.push(...paths);
-      doc.content.push({ type: 'enhancedImage', attrs: { status: imageFailure ? 2 : 1,
+      const path = paths[0], attempt = (uploads.get(path) ?? 0) + 1;
+      uploads.set(path, attempt);
+      const failed = imageFailure || attempt <= (imageFailures[path] ?? 0);
+      doc.content.push({ type: 'enhancedImage', attrs: { status: failed ? 2 : imagePending ? 0 : 1, message: imageMessage,
         src: `https://i0.hdslb.com/bfs/new_dyn/image-${files.length}.png` } });
+      if (failed) afterImageFailure?.(doc);
     } }),
     locator(selector) {
       const target = {
@@ -78,6 +88,48 @@ test('新版带图专栏保留段落和图片顺序，精确点击发布并识�
   assert.equal(fake.clicks(), 1);
   assert.equal(fake.buttons.at(-1), 'button:text-is("发布")');
   assert.ok(fake.buttons.includes('.select-img--item:nth-child(2)'));
+});
+
+test('正文图片短暂失败只重传失败图片，保留正文与前图且只提交一次', async t => {
+  const fake = page(t, { imageFailures: { 'two.webp': 1 }, imageMessage: '网络连接失败，请稍后重试' });
+  const result = await publishBilibiliDraft(fake, { ...article, body: '第一段\n\n第二段', imagePaths: ['one.png', 'two.webp'] });
+  assert.equal(result.status, 'submitted');
+  assert.deepEqual(fake.files, ['one.png', 'two.webp', 'two.webp']);
+  const doc = fake.document();
+  assert.deepEqual(Array.from(doc.content.slice(0, 3), node => node.content?.[0]?.text ?? ''), ['第一段', '', '第二段']);
+  assert.deepEqual(Array.from(doc.content.filter(n => n.type === 'enhancedImage'), n => n.attrs.src), [
+    'https://i0.hdslb.com/bfs/new_dyn/image-1.png', 'https://i0.hdslb.com/bfs/new_dyn/image-3.png',
+  ]);
+  assert.equal(fake.clicks(), 1);
+});
+
+test('持续失败最多上传三次并保留平台原因，安全验证和无效图片不重试', async t => {
+  for (const [message, expectedUploads] of [
+    ['网络请求失败，请稍后重试', 3], ['请完成安全验证', 1], ['不支持的图片格式', 1], ['图片超出大小限制', 1],
+  ]) {
+    const fake = page(t, { imageFailure: true, imageMessage: message });
+    const result = await publishBilibiliDraft(fake, { ...article, imagePaths: ['one.webp'] });
+    assert.equal(result.status, 'failed');
+    assert.ok(result.message.includes(message));
+    assert.equal(fake.files.length, expectedUploads);
+    assert.equal(fake.document().content.filter(n => n.type === 'enhancedImage').length, 1);
+    assert.equal(fake.clicks(), 0);
+  }
+});
+
+test('上传一直未确认或出现多余图片时不重传，不删除意外内容或提交', async t => {
+  const pending = page(t, { imagePending: true });
+  const timeout = await publishBilibiliDraft(pending, { ...article, imagePaths: ['one.webp'] });
+  assert.match(timeout.message, /上传未完成/);
+  assert.equal(pending.files.length, 1);
+  assert.equal(pending.clicks(), 0);
+  const changed = page(t, { imageFailure: true, afterImageFailure: doc => {
+    doc.content.push({ type: 'enhancedImage', attrs: { status: 1, src: 'https://i0.hdslb.com/bfs/new_dyn/manual.png' } });
+  } });
+  assert.equal((await publishBilibiliDraft(changed, { ...article, imagePaths: ['one.webp'] })).status, 'failed');
+  assert.equal(changed.files.length, 1);
+  assert.equal(changed.document().content.filter(n => n.type === 'enhancedImage').length, 2);
+  assert.equal(changed.clicks(), 0);
 });
 
 test('点击前文字或图片顺序被修改时拒绝提交', async t => {
