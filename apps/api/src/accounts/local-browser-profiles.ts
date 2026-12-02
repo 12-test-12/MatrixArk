@@ -358,8 +358,9 @@ export class LocalBrowserProfiles {
         } finally { await response?.dispose().catch(() => undefined); }
         return await readBilibiliPublicationStatuses(context.request, expectedUid, targets);
       } finally {
+        // 浏览器已退出时 close() 会抛错；仍然要释放本地锁，否则本进程后续操作一直被判定为「正在使用」。
         if (active) {
-          await active.context.close();
+          await active.context.close().catch(() => undefined);
           await this.release(active);
         } else await this.releaseLock(token);
       }
@@ -451,7 +452,7 @@ export class LocalBrowserProfiles {
     return this.operation(async () => {
       const active = this.active;
       if (active?.workspaceId === workspaceId && active.id === id) {
-        await active.context.close();
+        await active.context.close().catch(() => undefined);
         await this.release(active);
         return { id, opened: false };
       }
@@ -479,7 +480,7 @@ export class LocalBrowserProfiles {
   async onModuleDestroy() {
     const active = this.active;
     if (active) {
-      await active.context.close();
+      await active.context.close().catch(() => undefined);
       await this.release(active);
     }
     await this.releasing;

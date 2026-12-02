@@ -109,3 +109,32 @@ test('核对使用无界面自有Profile并核验UID；不抢人工窗口，异�
   assert.equal((await profiles.readPublicationStatuses('ws', 'account', '111', [article]))[0].receipt.status, 'published');
   assert.equal(closed, 4);
 });
+
+test('浏览器关闭抛错也要释放本地锁，状态核对与手动关闭都不会卡死后续操作', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'matrixark-status-')));
+  const profiles = new LocalBrowserProfiles({ root, enabled: true, channel: 'msedge' });
+  let closeError = false;
+  profiles.launch = async () => {
+    const fake = fixture();
+    const context = new EventEmitter();
+    context.pages = () => [{ goto: async () => {} }];
+    context.request = { get: async (url, options) => url.endsWith('/nav')
+      ? { ok: () => true, json: async () => ({ code: 0, data: { isLogin: true, mid: 111, uname: 'Fixture' } }), dispose: async () => {} }
+      : fake.request.get(url, options) };
+    // 浏览器进程已消失时 Playwright 的 close() 会拒绝；此时锁仍必须释放。
+    context.close = async () => { if (closeError) throw new Error('browser already disconnected'); context.emit('close'); };
+    return context;
+  };
+  t.after(async () => { await profiles.onModuleDestroy(); await rm(root, { recursive: true, force: true }); });
+  const session = await profiles.open('ws', 'account', '111');
+  await profiles.check('ws', session.id, async () => 'account');
+  closeError = true;
+  assert.equal((await profiles.close('ws', session.id)).opened, false);
+  closeError = false;
+  await profiles.open('ws', 'account', '111', session.id);
+  await profiles.close('ws', session.id);
+  closeError = true;
+  assert.equal((await profiles.readPublicationStatuses('ws', 'account', '111', [article]))[0].receipt.status, 'published');
+  closeError = false;
+  assert.equal((await profiles.readPublicationStatuses('ws', 'account', '111', [article]))[0].receipt.status, 'published');
+});

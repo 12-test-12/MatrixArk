@@ -100,6 +100,13 @@ BEGIN
     AND has_table_privilege('matrixark_app', '"WorkerHeartbeat"', 'INSERT')
     AND has_table_privilege('matrixark_app', '"WorkerHeartbeat"', 'UPDATE')
     AND NOT has_table_privilege('matrixark_app', '"WorkerHeartbeat"', 'DELETE'), 'WorkerHeartbeat privileges are incorrect';
+  ASSERT has_table_privilege('matrixark_app', '"AccountIdentityBinding"', 'INSERT')
+    AND has_table_privilege('matrixark_app', '"AccountIdentityBinding"', 'UPDATE')
+    AND NOT has_table_privilege('matrixark_app', '"AccountIdentityBinding"', 'DELETE'), 'Identity evidence must be append only';
+  ASSERT has_table_privilege('matrixark_app', '"PublicationSlot"', 'SELECT')
+    AND has_table_privilege('matrixark_app', '"PublicationSlot"', 'INSERT')
+    AND has_table_privilege('matrixark_app', '"PublicationSlot"', 'UPDATE')
+    AND NOT has_table_privilege('matrixark_app', '"PublicationSlot"', 'DELETE'), 'Publication slot privileges are incorrect';
   IF current_database() = 'matrixark_upgrade_test' THEN
     ASSERT EXISTS (SELECT 1 FROM "PublishTask" t JOIN "TaskEvent" e ON e."taskId" = t.id
       WHERE t.id = 'legacy-task' AND t.status = 'paused' AND t."idempotencyKey" = 'legacy-key'
