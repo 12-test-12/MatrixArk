@@ -1,3 +1,5 @@
+import { PLATFORM_TAGS } from '@matrixark/shared';
+
 export type BilibiliBrowserDraft = {
   taskId: string;
   kind: 'article' | 'video';
@@ -178,7 +180,7 @@ async function tryFill(roots: readonly FrameLike[], selectors: readonly string[]
 }
 
 async function tryFillTags(roots: readonly FrameLike[], selectors: readonly string[], tags: readonly string[]): Promise<boolean> {
-  const clean = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 10);
+  const clean = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, PLATFORM_TAGS.maxCount);
   if (!clean.length) return false;
   const target = await findAttached(roots, selectors);
   if (!target) return false;
@@ -226,7 +228,7 @@ const VIDEO_TAG_SELECTORS = ['input[placeholder*="回车"]', 'input[placeholder*
 const VIDEO_DESC_SELECTORS = ['div[contenteditable="true"][data-placeholder*="简介"]', 'textarea[placeholder*="简介"]', '.ql-editor[contenteditable="true"]'] as const;
 
 function topicSuffix(tags: readonly string[]): string {
-  const clean = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 10);
+  const clean = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, PLATFORM_TAGS.maxCount);
   return clean.map((tag) => `#${tag}#`).join(' ');
 }
 

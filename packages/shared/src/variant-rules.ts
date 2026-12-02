@@ -60,7 +60,9 @@ export interface ValidationIssue {
   message: string;
 }
 
-const HASHTAG_RE = /#([\p{L}\p{N}_]{1,20})/gu;
+const HASHTAG = `#[\\p{L}\\p{N}_]{1,${PLATFORM_TAGS.maxLength}}`;
+const HASHTAG_RE = new RegExp(`#([\\p{L}\\p{N}_]{1,${PLATFORM_TAGS.maxLength}})`, 'gu');
+const TRAILING_HASHTAGS_RE = new RegExp(`(?:\\s*${HASHTAG})+\\s*$`, 'u');
 
 function toChars(value: string): string[] {
   return Array.from(value);
@@ -99,7 +101,7 @@ export function normalizeTags(tags: readonly string[], extra: readonly string[] 
 
 /** 去掉正文里的话题块，交给 appendTagsInBody 统一重排 */
 function stripTrailingHashtags(body: string): string {
-  return body.replace(/(?:\s*#[\p{L}\p{N}_]{1,20})+\s*$/u, '').trimEnd();
+  return body.replace(TRAILING_HASHTAGS_RE, '').trimEnd();
 }
 
 /**

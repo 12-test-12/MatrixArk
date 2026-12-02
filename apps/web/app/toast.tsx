@@ -100,10 +100,14 @@ export function dismissToast(id: number) {
   }, 180);
 }
 
-/** 确认框打开/关闭时切换全局焦点：打开藏 toast 并把新消息排队，关闭后回放。 */
-export function setConfirmOpen(open: boolean) {
-  if (open === state.modalOpen) return;
-  if (open) {
+const modals = new Set<string>();
+
+/** 弹窗按名称登记：确认框与管理弹窗嵌套时，只有全部关闭才回放排队中的提示。 */
+export function setModalOpen(name: string, open: boolean) {
+  if (open) modals.add(name); else modals.delete(name);
+  const modalOpen = modals.size > 0;
+  if (modalOpen === state.modalOpen) return;
+  if (modalOpen) {
     state = { ...state, modalOpen: true };
     holdAll();
   } else {
@@ -112,6 +116,11 @@ export function setConfirmOpen(open: boolean) {
     drain();
   }
   emit();
+}
+
+/** 确认框打开/关闭时切换全局焦点：打开藏 toast 并把新消息排队，关闭后回放。 */
+export function setConfirmOpen(open: boolean) {
+  setModalOpen('confirm', open);
 }
 
 /** 后台自动化步骤合并进单个动态状态胶囊；null 收起，同内容去重。 */

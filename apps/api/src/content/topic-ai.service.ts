@@ -273,7 +273,8 @@ export class TopicAiService {
     const setting = await this.db.topicAiSetting.findUnique({ where: { workspaceId } });
     if (!setting) return { provider: null, model: null, endpoint: null, isLocal: false };
     const parsedProvider = providerSchema.safeParse(setting.provider);
-    if (!parsedProvider.success) return { provider: null, model: null, endpoint: null, isLocal: false };
+    if (!parsedProvider.success) return { provider: null, model: null, endpoint: null, isLocal: false,
+      configurationError: '已保存的模型服务无法识别，请重新保存。' };
     const provider = parsedProvider.data;
     const def = defaultProviders[provider];
     try {
@@ -397,10 +398,13 @@ export class TopicAiService {
     const provider = providerSchema.safeParse(setting?.provider);
     if (!setting || !provider.success) throw new ConflictException('请由工作室负责人先配置 AI 模型。');
 
-    // 所选任务标签决定本次使用哪条自定义提示词；未选则回退内置系统提示词。
-    const systemPrompt = taskLabel
+    // 自定义任务提示词只追加任务要求；JSON 字段、引用核对等输出契约仍由内置规则保证。
+    const customPrompt = taskLabel
       ? (await this.db.topicAiPrompt.findUnique({ where: { workspaceId_label: { workspaceId, label: taskLabel } } }))?.prompt
       : undefined;
+    const systemPrompt = customPrompt
+      ? `${instructions}\n\n本次任务的额外要求（仍必须遵守上面的输出格式、引用与安全规则）：\n${customPrompt}`
+      : instructions;
     
     let stored: ReturnType<typeof unpack>;
     try {
@@ -431,7 +435,7 @@ export class TopicAiService {
     if (this.running.has(workspaceId)) throw new ConflictException('本工作室有一条 AI 分析正在运行，请稍后再试。');
     this.running.add(workspaceId);
     try {
-      const reply = await completion(connection, [{ role: 'system', content: systemPrompt ?? instructions }, { role: 'user', content: input }]);
+      const reply = await completion(connection, [{ role: 'system', content: systemPrompt }, { role: 'user', content: input }]);
       if (!reply.ok) return reply;
       let analysis: unknown;
       try { analysis = extractJson(reply.content); }

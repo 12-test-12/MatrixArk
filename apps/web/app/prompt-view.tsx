@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Check, FileText, Loader2, Plus, Trash2, X } from 'lucide-react';
 import { api, messageOf } from './api';
 import { askConfirm } from './confirm-dialog';
-import { pushToast, setConfirmOpen } from './toast';
+import { pushToast, setModalOpen } from './toast';
 import { Feedback } from './ui';
 import type { TopicAiPromptRow } from './topic-ai';
 
@@ -29,14 +29,26 @@ export function PromptManager({ path, open, library, error, refresh, onClose }: 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
+  // 服务端列表刷新时保留其他行未保存的修改和新任务草稿，不能让一次保存覆盖整张表。
   useEffect(() => {
-    setRows(library.map(({ id, label, prompt }) => ({ serverId: id, label, prompt, savedPrompt: prompt })));
+    setRows((current) => {
+      const existing = new Map(current.filter((row) => row.serverId).map((row) => [row.serverId, row]));
+      const saved = library.map(({ id, label, prompt }) => {
+        const row = existing.get(id);
+        return row && row.prompt.trim() !== row.savedPrompt.trim()
+          ? { ...row, savedPrompt: prompt }
+          : { serverId: id, label, prompt, savedPrompt: prompt };
+      });
+      const labels = new Set(library.map((row) => row.label));
+      const drafts = current.filter((row) => !row.serverId && (row.label || row.prompt) && !labels.has(row.label.trim()));
+      return [...saved, ...drafts];
+    });
   }, [library]);
 
-  // 全屏弹窗打开时隐藏 toast 并让新消息排队，与确认框共用同一全局焦点。
+  // 管理弹窗打开时隐藏 toast 并让新消息排队，与确认框共用同一全局焦点。
   useEffect(() => {
-    setConfirmOpen(open);
-    return () => setConfirmOpen(false);
+    setModalOpen('prompt', open);
+    return () => setModalOpen('prompt', false);
   }, [open]);
 
   useEffect(() => {
@@ -131,7 +143,7 @@ export function PromptManager({ path, open, library, error, refresh, onClose }: 
           <span className="prompt-crest" aria-hidden="true"><FileText size={20} /></span>
           <div className="prompt-head-copy">
             <h2 id={titleId} className="prompt-title">管理任务提示词</h2>
-            <p className="muted small">每个任务配一份专属指令。随选分析时选中对应任务，这次分析就会用它的提示词；不选则用内置默认指令。</p>
+            <p className="muted small">每个任务可以追加一份专属要求。随选分析时选中对应任务，这段要求和内置规则一起交给模型；不选则只用内置规则。</p>
           </div>
           <button type="button" className="icon-button prompt-close" aria-label="关闭管理窗口" onClick={onClose}>
             <X size={18} aria-hidden="true" />
@@ -177,10 +189,10 @@ export function PromptManager({ path, open, library, error, refresh, onClose }: 
                   </div>
                   <textarea rows={4} maxLength={4000} value={row.prompt}
                     aria-label={row.serverId ? `${row.label} 的提示词` : '任务提示词'}
-                    placeholder="写下这份任务专属的指令，例如：你是资深 B 站运营，从公开标题与摘要中给出 3 个有依据的选题切入点……"
+                    placeholder="写下这份任务专属的补充要求，例如：你是资深 B 站运营，优先给出 3 个有依据的选题切入点……"
                     disabled={busy !== null}
                     onChange={(event) => patch(index, 'prompt', event.target.value)} />
-                  {dirty && <p className="muted small">有未保存的修改，保存后随选分析才会使用新提示词。</p>}
+                  {dirty && <p className="muted small">有未保存的修改，保存后随选分析才会使用新要求。</p>}
                 </form>
               );
             })}
@@ -188,7 +200,7 @@ export function PromptManager({ path, open, library, error, refresh, onClose }: 
         )}
 
         <div className="prompt-footer">
-          <span className="muted small">仅用于配置本次分析下发给模型的指令，不会发布任何内容。</span>
+          <span className="muted small">仅用于补充本次分析的任务要求；输出格式、引用核对与安全规则始终生效，不会发布任何内容。</span>
           <button type="button" className="button" disabled={busy !== null} onClick={addRow}>
             <Plus size={14} aria-hidden="true" />新增任务
           </button>

@@ -26,6 +26,7 @@ test('AI 状态只接受当前工作室可读的完整配置，不请求模型�
     const status = await service.status('workspace');
     assert.equal(status.provider, null); assert.equal(status.model, null);
     if (row?.provider === 'ollama') assert.match(status.configurationError, /重新保存/);
+    if (row?.provider === 'unknown') assert.match(status.configurationError, /无法识别/);
   }
   const stored = (provider, data, workspace = 'workspace') => ({ provider,
     keyCiphertext: encryptPlatformSecret(['topic-ai', workspace, provider], JSON.stringify(data)) });
@@ -95,4 +96,43 @@ test('任务提示词按标签 upsert，仅列出本工作室并保持创建顺�
   await assert.rejects(() => service.deletePrompt('workspace', target.id), error => error.getStatus() === 404);
   await assert.rejects(() => service.deletePrompt('other-workspace', target.id), error => error.getStatus() === 404);
   assert.equal((await service.listPrompts('workspace')).length, 1);
+});
+
+test('自定义任务提示词只追加额外要求，内置 JSON 与引用契约仍然生效', async t => {
+  const analysis = {
+    relevance: 'high', judgment: '标题直接点明主题。',
+    evidence: [{ field: 'title', quote: '标题' }],
+    hook: null, angles: [], nextCheck: '查看评论区反馈。',
+  };
+  const writes = [];
+  const setting = { provider: 'deepseek',
+    keyCiphertext: encryptPlatformSecret(['topic-ai', 'workspace', 'deepseek'],
+      JSON.stringify({ apiKey: 'fixture-secret', model: 'fixture-model' })) };
+  const service = new TopicAiService({
+    topicWork: {
+      findMany: async () => [],
+      findFirst: async () => ({ description: '标题\n摘要内容', platform: 'bilibili', mediaType: 'text',
+        publishedOn: null, views: 10, likes: 1, comments: 0, matches: [] }),
+    },
+    topicAiSetting: { findUnique: async () => setting },
+    topicAiPrompt: { findUnique: async () => ({ prompt: '只补充一个标题角度' }) },
+    topicAiAnalysis: {
+      findUnique: async () => null,
+      createMany: async ({ data }) => { writes.push(data); return { count: 1 }; },
+      findUniqueOrThrow: async () => ({ id: 'analysis', goal: '目标', model: 'fixture-model', analysis, createdAt: new Date() }),
+    },
+  });
+  const bodies = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return { ok: () => true, json: async () => ({ choices: [{ finish_reason: 'stop',
+      message: { content: JSON.stringify(analysis) } }] }) };
+  });
+
+  const result = await service.analyze('workspace', 'work', 'user', '目标', '任务');
+  assert.equal(result.ok, true);
+  assert.equal(bodies.length, 1);
+  assert.match(bodies[0].messages[0].content, /完整 JSON 字段/);
+  assert.match(bodies[0].messages[0].content, /只补充一个标题角度/);
+  assert.equal(writes.length, 1);
 });
