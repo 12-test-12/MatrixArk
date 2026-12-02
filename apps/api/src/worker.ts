@@ -6,10 +6,16 @@ import { config } from './config';
 import { WorkerModule } from './worker/worker.module';
 import { WorkerRunnerService } from './worker/worker-runner.service';
 import { WorkerHeartbeatService } from './worker/worker-heartbeat.service';
+import { acquireLocalWorkerLock } from './worker/worker-process-lock';
 
 const logger = new Logger('PublishWorker');
 
 async function main() {
+  const release = config.localBrowser.enabled ? await acquireLocalWorkerLock(config.localBrowser.root) : undefined;
+  try { await runWorker(); } finally { await release?.(); }
+}
+
+async function runWorker() {
   const stopped = new AbortController();
   process.once('SIGINT', () => stopped.abort());
   process.once('SIGTERM', () => stopped.abort());

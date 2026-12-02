@@ -155,7 +155,7 @@ export class TaskPlatformService {
       if (!this.profiles) throw new ConflictException('本地浏览器未启用');
       // 预检只看“该账号有已核验 Profile”，不限制当前开着哪个账号的窗口；真正打开时才决定是否切换。
       await this.profiles.requireVerified(account.workspaceId, account.id, extractBilibiliUid(account.externalId)!,
-        { allowSwitch: true });
+        { allowBusy: true });
     }
     if (mode && await tx.publishTask.findFirst({ where: {
       accountId: account.id, ...(taskId && { id: { not: taskId } }),
@@ -221,6 +221,11 @@ export class TaskPlatformService {
    * 浏览器自动投稿：本机已登录的浏览器完成预填、点击发布并回传作品号。
    * 只在点击前失败时返回 failed；点击后出任何异常都按 unknown 交给人工核对，绝不自动重试。
    */
+  reserveBrowser(workspaceId: string, accountId: string) {
+    if (!this.profiles) throw new ConflictException('本机未启用浏览器辅助');
+    return this.profiles.reservePublishing(workspaceId, accountId);
+  }
+
   async publishViaBrowser(claim: AutomaticClaim, beforeSubmit: () => Promise<boolean>): Promise<PublishReceipt> {
     const { task, variant, account } = claim;
     if (!this.profiles || !this.storage) return { status: 'failed', message: '本机未启用浏览器辅助，无法自动投稿' };
@@ -237,7 +242,8 @@ export class TaskPlatformService {
       const draft = await browserDraft(this.prisma, this.storage, account.workspaceId, variant.id, task.id);
       const session = await this.profiles.requireVerified(account.workspaceId, account.id, uid);
       if (session.opened) return { status: 'failed', message: '账号浏览器正在人工使用，请关闭窗口后重新排期' };
-      await this.profiles.open(account.workspaceId, account.id, uid, session.id);
+      await this.profiles.open(account.workspaceId, account.id, uid, session.id,
+        claim.browserReservation ? { reservationToken: claim.browserReservation.token } : undefined);
       ownedSessionId = session.id;
       const checked = await this.profiles.check(account.workspaceId, session.id, async (identity, current) => {
         if (identity.uid !== uid || current.accountId !== account.id) throw new ConflictException('本地浏览器账号与任务账号不一致');
@@ -254,6 +260,7 @@ export class TaskPlatformService {
         : { status: 'failed', message: `浏览器自动投稿未开始：${message}` };
     } finally {
       if (ownedSessionId) await this.profiles.close(account.workspaceId, ownedSessionId).catch(() => undefined);
+      await claim.browserReservation?.release();
     }
   }
 

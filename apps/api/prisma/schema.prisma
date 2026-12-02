@@ -389,6 +389,7 @@ model Asset {
   mimeType     String
   size         Int
   createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  removedAt    DateTime? @db.Timestamptz(3)
   taskId       String?
   kind         AssetKind
   checksum     String?   @db.Char(64)

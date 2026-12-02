@@ -1,9 +1,10 @@
 import { AdapterRegistry } from '@matrixark/adapters';
-import { assertTransition } from '@matrixark/shared';
+import { assertTransition, BROWSER_WAIT_MESSAGE } from '@matrixark/shared';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { type PublishTask } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { isUnverifiedBilibiliAccount } from '../../accounts/publish-account';
+import { BrowserBusyException, type BrowserReservation } from '../../accounts/local-browser-profiles';
 import { accountPublicationIdentity, lockIdentityKeys, requirePublicationTask } from '../../accounts/account-identity';
 import { config } from '../../config';
 import { NotificationsService } from '../../notifications/notifications.service';
@@ -27,6 +28,7 @@ export class TaskClaimService {
   async claim(candidate: Pick<PublishTask, 'id' | 'workspaceId' | 'accountId' | 'variantId'>
     & { variant: { manuscriptId: string } }): Promise<boolean | AutomaticClaim> {
     const { id, workspaceId, accountId, variantId, variant: { manuscriptId } } = candidate;
+    let browserReservation: BrowserReservation | undefined;
     return this.prisma.$transaction(async (tx) => {
       if (!(await lockRow(tx, 'manuscript', workspaceId, manuscriptId))
         || !(await lockRow(tx, 'variant', workspaceId, variantId))
@@ -91,6 +93,14 @@ export class TaskClaimService {
 
         return false;
       }
+      if (isBrowserAutoClaim({ channel, task })) {
+        try { browserReservation = await this.platforms.reserveBrowser(workspaceId, accountId); }
+        catch (error) {
+          if (!(error instanceof BrowserBusyException)) throw error;
+          if (task.lastError !== BROWSER_WAIT_MESSAGE) await tx.publishTask.update({ where: { id }, data: { lastError: BROWSER_WAIT_MESSAGE } });
+          return false;
+        }
+      }
       const leaseId = randomUUID();
       assertTransition(task.status, 'dispatching');
       await transitionTask(
@@ -98,6 +108,7 @@ export class TaskClaimService {
         task,
         {
           status: 'dispatching',
+          lastError: null,
           executionChannel: channel,
           claimedAt: now,
           attempts: { increment: 1 },
@@ -112,7 +123,7 @@ export class TaskClaimService {
       );
 
       if (channel !== 'manual' || isBrowserAutoClaim({ channel, task })) {
-        return { task, variant, account, channel, leaseId, trial };
+        return { task, variant, account, channel, leaseId, trial, browserReservation };
       }
 
       // 人工交接只产生本地回执，与领取在同一事务提交。
@@ -145,6 +156,9 @@ export class TaskClaimService {
 
       await this.notifications.enqueueHandoff(tx, workspaceId, id, now, trial);
       return true;
-    }, { isolationLevel: 'ReadCommitted' });
+    }, { isolationLevel: 'ReadCommitted' }).catch(async (error: unknown) => {
+      await browserReservation?.release();
+      throw error;
+    });
   }
 }

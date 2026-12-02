@@ -17,6 +17,7 @@ export type DispatchDueOptions = SubmitClaimOptions & {
 @Injectable()
 export class TaskDispatchService {
   private readonly logger = new Logger(TaskDispatchService.name);
+  private readonly servedBrowserWorkspaces = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -59,6 +60,9 @@ export class TaskDispatchService {
     let failure: { error: unknown } | undefined;
     const busyAccounts = new Set<string>();
     let browserBusy = false;
+    let browserClaim: Promise<void> | undefined;
+    let browserHandled = false;
+    let deferredWorkspace = false;
     // 每个空闲执行位才领取下一条；游标跨过受阻候选，租约不在本地队列中空耗。
     await runBounded(Array.from({ length: concurrency }), concurrency, async () => {
       try {
@@ -69,14 +73,26 @@ export class TaskDispatchService {
           if (next.done || failure || options.signal?.aborted) return;
           const candidate = next.value;
           const browserAuto = candidate.selectedMode === 'browser_auto';
-          if (busyAccounts.has(candidate.accountId) || (browserAuto && browserBusy)) { remaining++; continue; }
+          while (browserAuto && browserClaim) await browserClaim;
+          if (failure || options.signal?.aborted) return;
+          if (browserAuto && this.servedBrowserWorkspaces.has(candidate.workspaceId)) {
+            deferredWorkspace = true;
+            remaining++; continue;
+          }
+          if (busyAccounts.has(candidate.accountId) || (browserAuto && (browserBusy || browserHandled))) { remaining++; continue; }
           if (browserAuto) browserBusy = true;
           let outcome;
-          try { outcome = await this.claims.claim(candidate); }
-          finally { if (browserAuto) browserBusy = false; }
+          const claimOperation = this.claims.claim(candidate);
+          if (browserAuto) browserClaim = claimOperation.then(() => undefined, () => undefined);
+          try { outcome = await claimOperation; }
+          finally { if (browserAuto) { browserBusy = false; browserClaim = undefined; } }
           if (!outcome) { remaining++; continue; }
           dispatched++;
           if (outcome === true) continue;
+          if (browserAuto) {
+            browserHandled = true;
+            this.servedBrowserWorkspaces.add(candidate.workspaceId);
+          }
           busyAccounts.add(candidate.accountId);
           if (browserAuto) browserBusy = true;
           options.onActiveChange?.(1);
@@ -89,15 +105,20 @@ export class TaskDispatchService {
             this.logger.error(`执行自动发布任务失败 · ${outcome.task.id}`,
               error instanceof Error ? error.stack : String(error));
           } finally {
-            busyAccounts.delete(candidate.accountId);
-            if (browserAuto) browserBusy = false;
-            options.onActiveChange?.(-1);
+            try { await outcome.browserReservation?.release(); }
+            finally {
+              busyAccounts.delete(candidate.accountId);
+              if (browserAuto) browserBusy = false;
+              options.onActiveChange?.(-1);
+            }
           }
         }
       } catch (error) { failure ??= { error }; }
     });
     // 查询或领取失败时，先等其他已领取任务收尾，再让外层轮询重试，避免并发量叠加。
     if (failure) throw failure.error;
+    // 有机会执行的工作室均已轮到，下一轮从最早到期任务重新开始。
+    if (!browserHandled && deferredWorkspace) this.servedBrowserWorkspaces.clear();
     return dispatched;
   }
 }

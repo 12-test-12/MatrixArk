@@ -329,6 +329,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
   </section>;
 
   const result = task.result;
+  const browserWaiting = task.browserWaiting === true;
   const resultUrl = externalUrl(result?.remoteUrl ?? null);
   const channel = taskChannel(task);
   const channelMeta = channelInfo(task);
@@ -351,7 +352,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
       </div>
       <div className="actions">
         <span className={`badge ${channelMeta.tone}`}>{channelMeta.label}</span>
-        <TaskBadge status={task.status} />
+        <TaskBadge status={task.status} label={task.browserWaiting ? '等待浏览器' : undefined} />
       </div>
     </div>
     <div className="detail-content">
@@ -362,7 +363,8 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
       {canRecord(role) && !recordable && !['published', 'canceled'].includes(task.status) && <p className="feedback" role="status">
         {task.status === 'dispatching' ? '任务正在自动提交，等待平台结果后再处理接单。'
           : '请先认领任务或接受指派，再打开浏览器、发布和回填。其他成员仍可查看任务进度。'}</p>}
-      <Feedback error={detail.error || task.lastError || undefined} />
+      <Feedback error={detail.error || (!browserWaiting && task.lastError) || undefined} />
+      {browserWaiting && <p className="muted small" role="status">{task.lastError}</p>}
       {task.status === 'unknown' && <div className="feedback" role="status">
         <span>平台回执尚未确认（网络超时或回调延迟），请先核对目标平台是否已发出，再到下方「核对发布结果」更新状态；切勿盲目重试导致重复投稿。</span>
       </div>}
@@ -732,7 +734,7 @@ export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSu
               <td>{cleanAccountName(task.account.displayName)}</td>
               <td>{assignmentSummary(task)}</td>
               <td>{formatTime(task.scheduledAt)}</td>
-              <td><TaskBadge status={task.status} /></td>
+              <td><TaskBadge status={task.status} label={task.browserWaiting ? '等待浏览器' : undefined} /></td>
               <td className="task-table-error">{task.lastError || '—'}</td>
             </tr>;
             })}</tbody>
@@ -744,7 +746,7 @@ export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSu
           aria-pressed={active === task.id} onClick={() => chooseTask(task.id)}>
           <span className="list-icon"><CalendarDays size={17} aria-hidden="true" /></span>
           <span className="list-copy"><strong title={title}>{title}</strong><small>{formatPlatformAccount(publishPlatformLabel(task.variant.platform, Boolean(task.variant.videoAssetId)), task.account.displayName)} · {meta.label} · {formatTime(task.scheduledAt)}</small><small>{assignmentSummary(task)}</small></span>
-          <TaskBadge status={task.status} /><ChevronRight className="row-chevron" size={14} aria-hidden="true" />
+          <TaskBadge status={task.status} label={task.browserWaiting ? '等待浏览器' : undefined} /><ChevronRight className="row-chevron" size={14} aria-hidden="true" />
         </button>;
         })}</div>}
         {(cursor || list.data?.nextCursor) && <div className="pagination">

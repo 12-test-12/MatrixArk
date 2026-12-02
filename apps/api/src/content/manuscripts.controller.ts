@@ -86,7 +86,7 @@ export class ManuscriptsController {
             rejections: { take: 1, select: { id: true } },
           },
         },
-        _count: { select: { assets: { where: { kind: 'manuscript_image' } } } },
+        _count: { select: { assets: { where: { kind: 'manuscript_image', removedAt: null } } } },
       },
     });
 
@@ -136,7 +136,7 @@ export class ManuscriptsController {
     const manuscript = await this.prisma.manuscript.findFirst({
       where: { id, workspaceId },
       include: {
-        assets: { where: { kind: 'manuscript_image' }, orderBy: { createdAt: 'asc' } },
+        assets: { where: { kind: 'manuscript_image', removedAt: null }, orderBy: { createdAt: 'asc' } },
         videoAsset: { select: { id: true, filename: true, size: true } },
         variants: {
           include: { ...variantSnapshot, rejections: variantRejections },
@@ -238,6 +238,13 @@ export class ManuscriptsController {
       userId: user.id,
     });
     return variants;
+  }
+
+  @Delete(':id/assets/:assetId')
+  removeAsset(@CurrentMembership() membership: { role: Role },
+    @Param('workspaceId') workspaceId: string, @Param('id') id: string, @Param('assetId') assetId: string) {
+    assertCan(membership.role, 'content:write');
+    return this.content.removeManuscriptImage(workspaceId, id, assetId);
   }
 
   @Post(':id/assets')

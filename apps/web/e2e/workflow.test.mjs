@@ -58,6 +58,15 @@ test('owner-creates-reviews-schedules-and-records-a-manual-task', { timeout: 120
   await page.getByLabel('上传原稿配图').setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: f.png });
   await page.getByRole('button', { name: '查看完整图片：cover.png', exact: true }).waitFor();
   await page.getByRole('button', { name: '生成小红书版本', exact: true }).click();
+  await page.getByRole('button', { name: '移除原稿图片：cover.png', exact: true }).click();
+  const removeDialog = page.getByRole('dialog', { name: '移除原稿图片？', exact: true });
+  await removeDialog.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal(f.manuscript().assets.length, 1);
+  await page.getByRole('button', { name: '移除原稿图片：cover.png', exact: true }).click();
+  await removeDialog.getByRole('button', { name: '确认移除图片', exact: true }).click();
+  await page.getByText('暂无配图。小红书图文至少需要 1 张。', { exact: true }).waitFor();
+  assert.equal(f.manuscript().assets.length, 0);
+  assert.equal(f.manuscript().variants[0].assets.length, 1, '已生成版本继续保留图片快照');
   await page.getByRole('button', { name: '确认人工审核', exact: true }).click();
   await page.getByText('人工审核通过 ·', { exact: false }).waitFor();
   await page.getByRole('checkbox', { name: /回归测试账号/ }).check();
@@ -91,6 +100,7 @@ test('operator-can-read-own-handoff-but-cannot-create-or-review', { timeout: 60_
   await f.page.getByRole('heading', { name: '原稿与审核', exact: true }).waitFor();
   assert.equal(await f.page.getByRole('button', { name: '新建原稿', exact: true }).count(), 0);
   assert.equal(await f.page.getByRole('button', { name: '确认人工审核', exact: true }).count(), 0);
+  assert.equal(await f.page.getByRole('button', { name: /^移除原稿图片：/ }).count(), 0);
   assert.ok(f.calls.some(call => call.path.endsWith('/handoff')));
   f.assertHealthy();
 });
@@ -179,5 +189,21 @@ test('unassigned-operator-does-not-request-sensitive-task-materials', { timeout:
   assert.equal(await f.page.getByRole('heading', { name: '已审交接包', exact: true }).count(), 0);
   assert.equal(await f.page.getByRole('heading', { name: '回填发布结果', exact: true }).count(), 0);
   assert.equal(f.calls.filter(call => /\/(handoff|browser|evidence)$/.test(call.path)).length, 0);
+  f.assertHealthy();
+});
+
+test('browser-busy-task-remains-scheduled-and-shows-waiting-without-error-alert', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { loggedIn: true, seeded: true });
+  const waiting = '等待本机浏览器空闲，释放后将自动继续';
+  Object.assign(f.task(), { status: 'scheduled', handedOffAt: null, executionChannel: null,
+    selectedMode: 'browser_auto', browserWaiting: true, lastError: waiting });
+  await f.page.addInitScript(({ workspaceId }) => {
+    localStorage.setItem('matrixark-navigation:owner-fixture', JSON.stringify({ workspaceId, locations: { [workspaceId]: { section: 'tasks', itemId: 'task-fixture' } } }));
+  }, { workspaceId });
+  await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await f.page.getByText(waiting, { exact: true }).waitFor();
+  assert.equal(await f.page.getByRole('alert').filter({ hasText: waiting }).count(), 0);
+  assert.equal(f.calls.filter(call => call.method === 'POST' && /\/browser/.test(call.path)).length, 0);
+  assert.equal(f.task().status, 'scheduled');
   f.assertHealthy();
 });

@@ -88,6 +88,10 @@ export async function mockWorkspace(context, { role = 'owner', loggedIn = false,
     if (path === scope + '/manuscripts/manuscript-fixture/assets' && method === 'POST') {
       manuscript.assets.push({ id: 'asset-fixture', filename: 'cover.png' }); return respond({ id: 'asset-fixture' }, 201);
     }
+    if (path === scope + '/manuscripts/manuscript-fixture/assets/asset-fixture' && method === 'DELETE') {
+      manuscript.assets = manuscript.assets.filter(asset => asset.id !== 'asset-fixture');
+      return respond({ ok: true });
+    }
     if (path.startsWith(scope + '/assets/')) return route.fulfill({ contentType: 'image/png', body: png });
     if (path === scope + '/manuscripts/manuscript-fixture/generate' && method === 'POST') { generate(); return respond(manuscript.variants); }
     if (path === scope + '/variants/variant-fixture/check') return respond({ issues: [] });
@@ -119,5 +123,5 @@ export async function mockWorkspace(context, { role = 'owner', loggedIn = false,
     unexpected.push(`${method} ${path}`);
     return respond({ message: `未定义的回归接口：${method} ${path}` }, 404);
   });
-  return { calls, unexpected, png, handoff, task: () => task, failTaskList: value => { listFailure = value; } };
+  return { calls, unexpected, png, handoff, task: () => task, manuscript: () => manuscript, failTaskList: value => { listFailure = value; } };
 }
