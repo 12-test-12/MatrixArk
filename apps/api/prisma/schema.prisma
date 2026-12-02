@@ -555,6 +555,11 @@ model PublishTask {
   idempotencyKey     String       @unique
   lastError          String?
   metricsSyncAttemptedAt DateTime? @db.Timestamptz(3)
+  receiptCheckedAt DateTime? @db.Timestamptz(3)
+  receiptNextCheckAt DateTime? @db.Timestamptz(3)
+  receiptCheckError String?
+  receiptCheckLeaseId String? @db.Uuid
+  receiptCheckLeaseExpiresAt DateTime? @db.Timestamptz(3)
   note               String?
   handedOffAt        DateTime?    @db.Timestamptz(3)
   claimedAt          DateTime?    @db.Timestamptz(3)

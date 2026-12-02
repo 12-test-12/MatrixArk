@@ -5,6 +5,7 @@ import type { ChannelAccount, ChannelKind, Platform, Prisma } from '@prisma/clie
 import { resolveAccountCapabilities } from '../../accounts/account-capabilities';
 import { extractBilibiliUid, isUnverifiedBilibiliAccount } from '../../accounts/publish-account';
 import { LocalBrowserProfiles } from '../../accounts/local-browser-profiles';
+import type { BrowserStatusResult, BrowserStatusTarget } from '../../accounts/bilibili-browser-status';
 import { StorageService } from '../../content/storage.service';
 import { browserDraft } from '../application/browser-draft';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -275,6 +276,27 @@ export class TaskPlatformService {
     const metrics = await adapter.fetchMetrics(remoteId, { credentials });
     if (!metrics) throw new BadGatewayException(platform.errors.missingMetrics);
     return metrics;
+  }
+
+  async fetchBrowserStatuses(account: ChannelAccount, targets: BrowserStatusTarget[]): Promise<BrowserStatusResult[]> {
+    const error = (message: string) => targets.map(({ taskId }) => ({ taskId, error: message }));
+    if (!this.profiles?.enabled) return error('本机未启用浏览器，暂不能自动核对发布状态');
+    const uid = extractBilibiliUid(account.externalId);
+    if (!this.browserAccount(account) || !uid || account.archivedAt || !account.authCheckedAt) {
+      return error('发布账号不可用或身份未核验，请人工核对');
+    }
+    const now = await databaseTime(this.prisma);
+    const publishing = await this.prisma.publishTask.findFirst({ where: {
+      selectedMode: 'browser_auto',
+      OR: [{ status: 'dispatching' }, { status: 'scheduled', scheduledAt: { lte: now },
+        account: { tasks: { none: { status: { in: ['dispatching', 'handed_off', 'unknown', 'submitted', 'under_review'] } } } } }],
+    }, select: { id: true } });
+    if (publishing) return error('到期投稿优先执行，状态核对已延后');
+    try {
+      return await this.profiles.readPublicationStatuses(account.workspaceId, account.id, uid, targets);
+    } catch {
+      return error('状态核对暂不可用：浏览器被占用、登录失效或平台查询异常，请检查后重试');
+    }
   }
 
   async fetchStatus(account: ChannelAccount, executionChannel: ChannelKind, trial: boolean, receipt: PublishReceipt, now: Date) {

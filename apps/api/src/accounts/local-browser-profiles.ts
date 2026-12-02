@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { BadGatewayException, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { z } from 'zod';
+import { readBilibiliPublicationStatuses, type BrowserStatusTarget } from './bilibili-browser-status';
 
 import {
   BILIBILI_ARTICLE_EDIT_URL,
@@ -186,9 +187,9 @@ export class LocalBrowserProfiles {
     return active.released;
   }
 
-  protected launch(directory: string) {
+  protected launch(directory: string, headless = false) {
     return chromium.launchPersistentContext(directory, {
-      channel: this.options.channel, headless: false, viewport: null,
+      channel: this.options.channel, headless, viewport: null,
       timeout: 20_000, acceptDownloads: false,
       // Playwright 默认注入 --no-sandbox，Edge 会因此在页面顶部挂一条「不受支持的命令行标志」警告。
       // 打开 Chromium 沙箱后警告消失，同时也真的恢复了渲染进程隔离。
@@ -327,6 +328,41 @@ export class LocalBrowserProfiles {
         if (error instanceof ConflictException || error instanceof NotFoundException) throw error;
         throw new BadGatewayException('暂时无法核验 B 站登录，请完成扫码和安全验证后重试');
       } finally { await response?.dispose().catch(() => undefined); }
+    });
+  }
+
+  async readPublicationStatuses(workspaceId: string, accountId: string, expectedUid: string, targets: BrowserStatusTarget[]) {
+    return this.operation(async () => {
+      if (this.active) throw new ConflictException('浏览器正在使用，状态核对已延后');
+      if (!uid.safeParse(expectedUid).success || targets.length > 10 || targets.some(target =>
+        target.kind === 'article' ? !/^[1-9]\d{0,19}$/u.test(target.remoteId)
+          : !/^(?:BV[0-9A-Za-z]{6,32}|(?:av)?[1-9]\d{0,19})$/u.test(target.remoteId))) {
+        throw new BadRequestException('作品号无效，请人工核对原回执');
+      }
+      const session = await this.requireVerified(workspaceId, accountId, expectedUid);
+      const token = await this.acquireLock();
+      let active: ActiveBrowser | undefined;
+      try {
+        const context = await this.launch(join(await this.directory(workspaceId, session.id), 'profile'), true);
+        active = { workspaceId, id: session.id, context, token };
+        this.active = active;
+        const owned = active;
+        context.on('close', () => { void this.release(owned).catch(() => undefined); });
+        let response;
+        try {
+          response = await context.request.get('https://api.bilibili.com/x/web-interface/nav', { timeout: 8_000, maxRedirects: 0 });
+          const body = await response.json();
+          if (!response.ok() || body?.code !== 0 || body?.data?.isLogin !== true || String(body.data.mid) !== expectedUid) {
+            throw new ConflictException('状态核对登录已失效或 UID 不一致，请重新核验浏览器账号');
+          }
+        } finally { await response?.dispose().catch(() => undefined); }
+        return await readBilibiliPublicationStatuses(context.request, expectedUid, targets);
+      } finally {
+        if (active) {
+          await active.context.close();
+          await this.release(active);
+        } else await this.releaseLock(token);
+      }
     });
   }
 

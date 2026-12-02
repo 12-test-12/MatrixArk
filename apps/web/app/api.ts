@@ -123,6 +123,7 @@ export type Task = {
   id: string; status: TaskStatus; scheduledAt: string; handedOffAt: string | null; claimedAt: string | null; lastError: string | null;
   executionChannel: string | null; isSandbox: boolean | null;
   selectedMode?: PublishMode | null;
+  receiptCheckedAt?: string | null; receiptNextCheckAt?: string | null; receiptCheckError?: string | null;
   account: Pick<Account, 'id' | 'platform' | 'displayName' | 'operator' | 'channelKind' | 'accessMethod'>;
   variant: Pick<Variant, 'id' | 'title' | 'platform' | 'version'> & { videoAssetId?: string | null };
   result: Result | null;

@@ -209,6 +209,14 @@ export class TasksController {
     response.send(data);
   }
 
+  @Post(':id/receipt-check')
+  @HttpCode(200)
+  queueReceiptCheck(@CurrentRole() role: Role, @CurrentUser() user: SessionUser,
+    @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
+    assertCan(role, 'task:result');
+    return this.tasks.queueReceiptCheck(workspaceId, id, user.id, role);
+  }
+
   @Post(':id/result')
   @HttpCode(200)
   recordResult(
