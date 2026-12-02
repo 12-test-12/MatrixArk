@@ -1,7 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { Bot, Check, CheckCircle2, Copy, Lightbulb, Pause, Quote, RotateCw, ShieldCheck, Sparkles, ArrowUp } from 'lucide-react';
+import { Bot, Check, CheckCircle2, Copy, FileText, Lightbulb, Pause, Quote, RotateCw, ShieldCheck, Sparkles, ArrowUp } from 'lucide-react';
 
 export type AiPromptOption = {
   id: string;
@@ -31,31 +31,49 @@ export function AiWelcome({ canConfigure, onConfigure }: {
   );
 }
 
-export function AiPrompts({ items, activeValue, onSelect, disabled }: {
+export function AiPrompts({ items, activeValue, onSelect, tasks, activeTask, onSelectTask, onManage, disabled }: {
   items: readonly AiPromptOption[];
   activeValue?: string;
   onSelect: (prompt: string) => void;
+  tasks?: readonly AiPromptOption[];
+  activeTask?: string;
+  onSelectTask?: (label: string | null) => void;
+  onManage?: () => void;
   disabled?: boolean;
 }) {
+  const showTasks = Boolean(tasks?.length);
   return (
     <div className="ai-prompts" role="group" aria-label="快捷分析指令">
-      <span className="ai-prompts-label">快捷意图</span>
+      <span className="ai-prompts-label">{showTasks ? '任务提示词' : '快捷意图'}</span>
       <div className="ai-prompts-list">
-        {items.map((item) => {
-          const selected = activeValue?.trim() === item.prompt.trim();
+        {(showTasks ? tasks : items)!.map((item) => {
+          const selected = showTasks
+            ? activeTask === item.label
+            : activeValue?.trim() === item.prompt.trim();
           return (
             <button
-              key={item.id}
+              key={(showTasks ? `task:` : `quick:`) + item.label}
               type="button"
               disabled={disabled}
               className={`ai-prompt-chip${selected ? ' active' : ''}`}
-              onClick={() => onSelect(item.prompt)}
+              onClick={() => showTasks ? onSelectTask?.(item.label) : onSelect(item.prompt)}
             >
               <Sparkles size={12} aria-hidden="true" />
               <span>{item.label}</span>
             </button>
           );
         })}
+        {onManage && (
+          <button
+            type="button"
+            disabled={disabled}
+            className="ai-prompt-chip manage-prompt-chip"
+            onClick={onManage}
+          >
+            <FileText size={12} aria-hidden="true" />
+            <span>管理提示词</span>
+          </button>
+        )}
       </div>
     </div>
   );

@@ -7,7 +7,8 @@ const operator = { id: 'operator-fixture', name: '回归运营', email: 'operato
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJ1sAAAAASUVORK5CYII=', 'base64');
 
 // API 的分页对象和成员数组保持与真实接口一致；未知请求必须使测试失败。
-export async function mockWorkspace(context, { role = 'owner', loggedIn = false, seeded = false, assigned = true } = {}) {
+export async function mockWorkspace(context, { role = 'owner', loggedIn = false, seeded = false, assigned = true,
+  aiStatus = { provider: null, model: null }, aiStatusError = false } = {}) {
   const calls = [];
   const unexpected = [];
   const currentUser = role === 'operator' ? operator : user;
@@ -75,7 +76,12 @@ export async function mockWorkspace(context, { role = 'owner', loggedIn = false,
     if (path === scope + '/accounts') return respond([account]);
     if (path === scope + '/accounts/groups') return respond([]);
     if (path === scope + '/members') return respond(members);
-    if (path === scope + '/topics/works') return respond({ items: [], nextCursor: null });
+    if (path === scope + '/topics/works') return respond({ items: [], total: 0 });
+    if (path === scope + '/topics/ai' && method === 'GET') return aiStatusError
+      ? respond({ message: '回归模拟：配置读取失败' }, 503) : respond(aiStatus);
+    if (path === scope + '/topics/ai/prompts' && method === 'GET') return respond([]);
+    if (path === scope + '/topics/sources' && method === 'GET') return respond([]);
+    if (path === scope + '/topics/changes' && method === 'GET') return respond([]);
     if (path === scope + '/manuscripts' && method === 'POST') { createManuscript(body); return respond(manuscript, 201); }
     if (path === scope + '/manuscripts' && method === 'GET') return respond({ items: manuscript ? [{ ...manuscript, assetCount: manuscript.assets.length, updatedAt: new Date().toISOString() }] : [], nextCursor: null });
     if (path === scope + '/manuscripts/manuscript-fixture') return respond(manuscript);

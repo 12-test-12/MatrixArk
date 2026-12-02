@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, NotFoundException, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, NotFoundException, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { createManuscriptSchema } from '@matrixark/shared';
 import type { Prisma, Role } from '@prisma/client';
 import { z } from 'zod';
@@ -8,7 +8,7 @@ import { assertCan } from '../common/permissions';
 import { parse } from '../common/zod';
 import { PrismaService } from '../prisma/prisma.service';
 import { WorkspaceGuard } from '../workspaces/workspace.guard';
-import { TopicAiService, topicAiRequestSchema, topicAiSettingSchema } from './topic-ai.service';
+import { TopicAiService, topicAiPromptSchema, topicAiRequestSchema, topicAiSettingSchema } from './topic-ai.service';
 import { TopicCollector } from './topic-collector.service';
 import { getFeed, topicProviders, topicSourceSchema } from './topic-feeds';
 import { hasValidTopicEvidence, screenLegacyTopics } from './topic-visibility';
@@ -80,8 +80,26 @@ export class TopicsController {
   analyze(@CurrentRole() role: Role, @CurrentUser() user: SessionUser,
     @Param('workspaceId') workspaceId: string, @Param('id') id: string, @Body() body: unknown) {
     assertCan(role, 'content:write');
-    const { goal } = parse(topicAiRequestSchema, body);
-    return this.ai.analyze(workspaceId, id, user.id, goal);
+    const { goal, taskLabel } = parse(topicAiRequestSchema, body);
+    return this.ai.analyze(workspaceId, id, user.id, goal, taskLabel);
+  }
+
+  @Get('ai/prompts')
+  prompts(@CurrentRole() role: Role, @Param('workspaceId') workspaceId: string) {
+    assertCan(role, 'content:write');
+    return this.ai.listPrompts(workspaceId);
+  }
+
+  @Put('ai/prompts')
+  savePrompt(@CurrentRole() role: Role, @Param('workspaceId') workspaceId: string, @Body() body: unknown) {
+    assertCan(role, 'content:write');
+    return this.ai.savePrompt(workspaceId, parse(topicAiPromptSchema, body));
+  }
+
+  @Delete('ai/prompts/:id')
+  deletePrompt(@CurrentRole() role: Role, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
+    assertCan(role, 'content:write');
+    return this.ai.deletePrompt(workspaceId, id);
   }
 
   @Get('works/:id/analyses')

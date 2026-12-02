@@ -335,7 +335,7 @@ export class LocalBrowserProfiles {
     return this.operation(async () => {
       if (this.active) throw new ConflictException('浏览器正在使用，状态核对已延后');
       if (!uid.safeParse(expectedUid).success || targets.length > 10 || targets.some(target =>
-        target.kind === 'article' ? !/^[1-9]\d{0,19}$/u.test(target.remoteId)
+        target.kind === 'article' ? !/^(?:opus:)?[1-9]\d{0,19}$/u.test(target.remoteId)
           : !/^(?:BV[0-9A-Za-z]{6,32}|(?:av)?[1-9]\d{0,19})$/u.test(target.remoteId))) {
         throw new BadRequestException('作品号无效，请人工核对原回执');
       }

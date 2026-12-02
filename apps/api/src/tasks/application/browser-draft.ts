@@ -10,7 +10,7 @@ export async function browserDraft(prisma: PrismaService, storage: StorageServic
     select: {
       title: true, body: true, tags: true, platformFields: true,
       videoAsset: { select: { storageKey: true } },
-      assets: { orderBy: { position: 'asc' }, select: { asset: { select: { storageKey: true } } } },
+      assets: { orderBy: { position: 'asc' }, select: { isCover: true, asset: { select: { storageKey: true } } } },
     },
   });
   const fields = variant.platformFields && typeof variant.platformFields === 'object' && !Array.isArray(variant.platformFields)
@@ -28,6 +28,7 @@ export async function browserDraft(prisma: PrismaService, storage: StorageServic
     tags: variant.tags,
     summary: typeof fields.summary === 'string' ? fields.summary : undefined,
     imagePaths,
+    coverImageIndex: variant.assets.some(asset => asset.isCover) ? variant.assets.findIndex(asset => asset.isCover) : undefined,
     videoPath,
   };
 }

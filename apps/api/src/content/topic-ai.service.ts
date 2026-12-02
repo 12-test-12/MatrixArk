@@ -115,7 +115,15 @@ export const topicAiSettingSchema = z.object({
   }
 });
 
-export const topicAiRequestSchema = z.object({ goal: z.string().trim().min(1, '请输入你的创作需求').max(600) }).strict();
+export const topicAiRequestSchema = z.object({
+  goal: z.string().trim().min(1, '请输入你的创作需求').max(600),
+  taskLabel: z.string().trim().min(1).max(40).optional(),
+}).strict();
+
+export const topicAiPromptSchema = z.object({
+  label: z.string().trim().min(1, '请填写任务名称').max(40),
+  prompt: z.string().trim().min(1, '请填写任务提示词').max(4000),
+}).strict();
 
 const analysisSchema = z.object({
   relevance: z.enum(['high', 'partial', 'low', 'insufficient']),
@@ -265,22 +273,42 @@ export class TopicAiService {
     const setting = await this.db.topicAiSetting.findUnique({ where: { workspaceId } });
     if (!setting) return { provider: null, model: null, endpoint: null, isLocal: false };
     const parsedProvider = providerSchema.safeParse(setting.provider);
-    if (!parsedProvider.success) return { provider: null, model: null, endpoint: null, isLocal: false };
+    if (!parsedProvider.success) return { provider: null, model: null, endpoint: null, isLocal: false,
+      configurationError: '已保存的模型服务无法识别，请重新保存。' };
     const provider = parsedProvider.data;
     const def = defaultProviders[provider];
-    let model = def.defaultModel;
-    let endpoint = def.endpoint;
     try {
       const stored = unpack(workspaceId, provider, setting.keyCiphertext);
-      model = stored.model || model;
-      endpoint = endpointFor(provider, stored.endpoint);
-    } catch {}
-    return {
-      provider,
-      model,
-      endpoint,
-      isLocal: Boolean(def.isLocal),
-    };
+      if (!def.isLocal && !stored.apiKey.trim()) throw new Error('missing_key');
+      return { provider, model: stored.model || def.defaultModel, endpoint: endpointFor(provider, stored.endpoint),
+        isLocal: Boolean(def.isLocal) };
+    } catch {
+      return { provider: null, model: null, endpoint: null, isLocal: false,
+        configurationError: '已保存的模型配置无法读取或不完整，请重新保存。' };
+    }
+  }
+
+  // 自定义任务提示词库：按标签存、取、删。chip 选中的标签决定下发给模型的任务提示词。
+  async listPrompts(workspaceId: string) {
+    return this.db.topicAiPrompt.findMany({
+      where: { workspaceId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, label: true, prompt: true },
+    });
+  }
+
+  async savePrompt(workspaceId: string, { label, prompt }: { label: string; prompt: string }) {
+    await this.db.topicAiPrompt.upsert({
+      where: { workspaceId_label: { workspaceId, label } },
+      create: { workspaceId, label, prompt },
+      update: { prompt },
+    });
+    return this.listPrompts(workspaceId);
+  }
+
+  async deletePrompt(workspaceId: string, id: string) {
+    const result = await this.db.topicAiPrompt.deleteMany({ where: { id, workspaceId } });
+    if (!result.count) throw new NotFoundException('该任务提示词不存在');
+    return { ok: true };
   }
 
   private async resolveDraft(workspaceId: string, { provider, apiKey, endpoint, model }: Settings): Promise<Connection> {
@@ -356,7 +384,7 @@ export class TopicAiService {
     return work.analyses;
   }
 
-  async analyze(workspaceId: string, id: string, userId: string, goal: string) {
+  async analyze(workspaceId: string, id: string, userId: string, goal: string, taskLabel?: string) {
     await screenLegacyTopics(this.db, workspaceId);
     const work = await this.db.topicWork.findFirst({
       where: { id, workspaceId, legacyRuleRejected: false }, select: {
@@ -369,6 +397,14 @@ export class TopicAiService {
     const setting = await this.db.topicAiSetting.findUnique({ where: { workspaceId } });
     const provider = providerSchema.safeParse(setting?.provider);
     if (!setting || !provider.success) throw new ConflictException('请由工作室负责人先配置 AI 模型。');
+
+    // 自定义任务提示词只追加任务要求；JSON 字段、引用核对等输出契约仍由内置规则保证。
+    const customPrompt = taskLabel
+      ? (await this.db.topicAiPrompt.findUnique({ where: { workspaceId_label: { workspaceId, label: taskLabel } } }))?.prompt
+      : undefined;
+    const systemPrompt = customPrompt
+      ? `${instructions}\n\n本次任务的额外要求（仍必须遵守上面的输出格式、引用与安全规则）：\n${customPrompt}`
+      : instructions;
     
     let stored: ReturnType<typeof unpack>;
     try {
@@ -390,7 +426,7 @@ export class TopicAiService {
       publicMetrics: { views: work.views === null ? null : Number(work.views), likes: work.likes, comments: work.comments },
     });
     const { model, endpoint } = connection;
-    const inputHash = createHash('sha256').update(JSON.stringify([provider.data, endpoint, model, input])).digest('hex');
+    const inputHash = createHash('sha256').update(JSON.stringify([provider.data, endpoint, model, systemPrompt, input])).digest('hex');
     const identity = { workspaceId, workId: id, userId, inputHash };
     const lookup = { where: { workspaceId_workId_userId_inputHash: identity }, select: analysisFields };
     const saved = await this.db.topicAiAnalysis.findUnique(lookup);
@@ -399,7 +435,7 @@ export class TopicAiService {
     if (this.running.has(workspaceId)) throw new ConflictException('本工作室有一条 AI 分析正在运行，请稍后再试。');
     this.running.add(workspaceId);
     try {
-      const reply = await completion(connection, [{ role: 'system', content: instructions }, { role: 'user', content: input }]);
+      const reply = await completion(connection, [{ role: 'system', content: systemPrompt }, { role: 'user', content: input }]);
       if (!reply.ok) return reply;
       let analysis: unknown;
       try { analysis = extractJson(reply.content); }

@@ -12,6 +12,12 @@ export interface PlatformRule {
 }
 
 /**
+ * 各平台统一的话题硬限制。B 站投稿页与小红书均按“最多 10 个、单个最长 20 字”
+ * 取最严格值；平台改规则时只改这里，业务与校验都引用同一份。
+ */
+export const PLATFORM_TAGS = { maxCount: 10, maxLength: 20 } as const;
+
+/**
  * 首版只覆盖两个平台的硬限制。数值来自各平台发布页的公开限制，
  * 平台改规则时只改这张表，不改业务逻辑。
  */
@@ -19,8 +25,8 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
   bilibili: {
     titleMax: 80,
     bodyMax: 20000,
-    tagMax: 10,
-    tagLengthMax: 20,
+    tagMax: PLATFORM_TAGS.maxCount,
+    tagLengthMax: PLATFORM_TAGS.maxLength,
     minImages: 0,
     maxImages: 30,
     appendTagsInBody: false,
@@ -28,8 +34,8 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
   xiaohongshu: {
     titleMax: 20,
     bodyMax: 1000,
-    tagMax: 10,
-    tagLengthMax: 20,
+    tagMax: PLATFORM_TAGS.maxCount,
+    tagLengthMax: PLATFORM_TAGS.maxLength,
     minImages: 1,
     maxImages: 9,
     appendTagsInBody: true,
@@ -54,7 +60,9 @@ export interface ValidationIssue {
   message: string;
 }
 
-const HASHTAG_RE = /#([\p{L}\p{N}_]{1,20})/gu;
+const HASHTAG = `#[\\p{L}\\p{N}_]{1,${PLATFORM_TAGS.maxLength}}`;
+const HASHTAG_RE = new RegExp(`#([\\p{L}\\p{N}_]{1,${PLATFORM_TAGS.maxLength}})`, 'gu');
+const TRAILING_HASHTAGS_RE = new RegExp(`(?:\\s*${HASHTAG})+\\s*$`, 'u');
 
 function toChars(value: string): string[] {
   return Array.from(value);
@@ -93,7 +101,7 @@ export function normalizeTags(tags: readonly string[], extra: readonly string[] 
 
 /** 去掉正文里的话题块，交给 appendTagsInBody 统一重排 */
 function stripTrailingHashtags(body: string): string {
-  return body.replace(/(?:\s*#[\p{L}\p{N}_]{1,20})+\s*$/u, '').trimEnd();
+  return body.replace(TRAILING_HASHTAGS_RE, '').trimEnd();
 }
 
 /**

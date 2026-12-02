@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Bot, BookmarkCheck, ImageOff, Layers3, Sparkles, Telescope } from 'lucide-react';
 import { api, formatTime, messageOf, post, useAction, useResource } from './api';
 import { readCreatorHubReport, topicMediaTypes, topicPlatforms, type ImportedWork, type TopicWork } from './creatorhub-report';
-import { TopicAiGoal, TopicAiPanel, TopicAiSettings, useTopicAiAnalysis, type TopicAiStatus } from './topic-ai';
+import { TopicAiGoal, TopicAiPanel, TopicAiSettings, useTopicAiAnalysis, type TopicAiStatus, type TopicAiPromptRow } from './topic-ai';
+import { PromptManager } from './prompt-view';
 import { pushToast } from './toast';
 import { useTopicNotes } from './topic-notes';
 import { TopicSources } from './topic-sources';
@@ -241,6 +242,8 @@ export function Topics({ scope, openManuscript, canConfigureAi, view, selected, 
   const [activeGoal, setActiveGoal] = useState('');
   const [notice, setNotice] = useState('');
   const [showAiSettings, setShowAiSettings] = useState(false);
+  const [showPrompts, setShowPrompts] = useState(false);
+  const [taskLabel, setTaskLabel] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [reportIssues, setReportIssues] = useState<string[]>([]);
   const importAction = useAction();
@@ -249,6 +252,7 @@ export function Topics({ scope, openManuscript, canConfigureAi, view, selected, 
   const path = scope + '/topics/works';
   const aiPath = scope + '/topics/ai';
   const ai = useResource<TopicAiStatus>(aiPath);
+  const prompts = useResource<TopicAiPromptRow[]>(aiPath + '/prompts');
   const notes = useTopicNotes(path);
   const invalidDates = Boolean(filters.from && filters.to && filters.from > filters.to);
   const search = new URLSearchParams();
@@ -286,14 +290,20 @@ export function Topics({ scope, openManuscript, canConfigureAi, view, selected, 
     {
       key: 'ai',
       label: 'AI 拆解模型',
-      value: ai.data?.provider ? (activeGoal ? '分析中' : '已就绪') : '待配置',
-      note: ai.data?.model ? `当前模型：${ai.data.model}` : '未配置模型时不生成虚假分析',
+      value: ai.loading ? '读取中' : ai.error ? '读取失败' : ai.data?.provider ? (activeGoal ? '已开启分析' : '已保存配置') : '待配置',
+      note: ai.error ? '暂时无法确认当前工作室的模型配置' : ai.data?.configurationError
+        ?? (ai.data?.model ? `已保存：${ai.data.model}；可用性请通过连接测试确认` : '未配置模型时不生成虚假分析'),
       icon: Sparkles,
-      tone: ai.data?.provider ? 'violet' : 'amber',
+      tone: !ai.error && ai.data?.provider ? 'violet' : 'amber',
     },
   ];
   const workPath = !showCollection && selectedItem ? path + '/' + selectedItem.id : null;
-  const analysis = useTopicAiAnalysis(workPath, selectedItem?.id === selected ? activeGoal : '', ai.data?.model ?? null);
+  const analysis = useTopicAiAnalysis(workPath, selectedItem?.id === selected ? activeGoal : '', ai.data?.model ?? null, taskLabel || undefined);
+
+  const lastScopeRef = useRef(scope);
+  useEffect(() => {
+    if (lastScopeRef.current !== scope) { lastScopeRef.current = scope; setTaskLabel(''); } // 切换工作室后上一工作区的任务身份不再适用
+  }, [scope]);
 
   useEffect(() => {
     if (composing || creatorText.trim() === filters.creator) return;
@@ -381,7 +391,7 @@ export function Topics({ scope, openManuscript, canConfigureAi, view, selected, 
       </button>}
     </PageHeader>
     {canConfigureAi && showAiSettings && <TopicAiSettings key={ai.data?.provider ?? 'loading'}
-      path={aiPath} settings={ai.data} refresh={ai.refresh} error={ai.error} />}
+      path={aiPath} settings={ai.data} refresh={ai.refresh} error={ai.error ?? ai.data?.configurationError} />}
     <div className="filters" role="group" aria-label="选题台视图">
       <button type="button" className={!showCollection && !saved ? 'active' : ''} aria-pressed={!showCollection && !saved}
         onClick={() => onView('works')}>对标作品</button>
@@ -428,12 +438,16 @@ export function Topics({ scope, openManuscript, canConfigureAi, view, selected, 
       <div className="form-stack">
       <TopicAiGoal settings={ai.data} goal={goal} activeGoal={activeGoal} setGoal={setGoal}
         canConfigure={canConfigureAi} onConfigure={() => setShowAiSettings(true)}
+        tasks={prompts.data} activeTask={taskLabel || undefined} onSelectTask={(label) => setTaskLabel(label ?? '')}
+        onManage={() => setShowPrompts(true)}
         start={() => {
           setActiveGoal(goal.trim());
           if (selectedItem) onSelect(selectedItem.id);
         }} pause={() => setActiveGoal('')} />
       </div>
     </details>}
+    <PromptManager path={aiPath + '/prompts'} open={showPrompts} library={prompts.data ?? []}
+      error={prompts.error} refresh={prompts.refresh} onClose={() => setShowPrompts(false)} />
     <Feedback error={list.error} />
     {list.loading ? <Loading /> : items.length > 0 ? <>
       {list.data && list.data.total > items.length && <p className="muted">当前展示并分析最近 {items.length} 条，可缩小筛选范围。</p>}

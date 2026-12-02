@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
+import { runInNewContext } from 'node:vm';
 
 process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1/matrixark_browser_test';
 const { publishBilibiliDraft } = await import('../dist/accounts/bilibili-browser-prefill.js');
@@ -9,26 +10,44 @@ const { NotificationsService } = await import('../dist/notifications/notificatio
 const { TaskPlatformService } = await import('../dist/tasks/infrastructure/task-platform.service.js');
 
 const article = { taskId: 'task', kind: 'article', title: '标题', body: '正文', tags: [], imagePaths: [] };
-function page(t, { payload = { code: 0, data: { id: 123 } }, before = '', after = '', missing = '', clickError = false, kind = 'article', upload = '上传完成' } = {}) {
+function page(t, { payload = { code: 0, data: { id: 123 } }, before = '', after = '', missing = '', clickError = false,
+  kind = 'article', upload = '上传完成', modern = false, imageFailure = false } = {}) {
   const events = new EventEmitter();
-  let clicked = 0, clock = 0;
+  let clicked = 0, clock = 0, title = '', coverReady = false, doc = { type: 'doc', content: [] };
+  const files = [], buttons = [];
+  const editor = { commands: { setContent(value) { doc = value; return true; }, focus() { return true; } }, getJSON: () => doc };
   t.mock.method(Date, 'now', () => clock);
   return Object.assign(events, {
     goto: async () => {}, frames: () => [],
     waitForTimeout: async (ms) => { clock += ms; },
     clicks: () => clicked,
+    files, buttons, document: () => doc, clearCover: () => { coverReady = false; },
+    waitForEvent: async () => ({ setFiles: async paths => {
+      files.push(...paths);
+      doc.content.push({ type: 'enhancedImage', attrs: { status: imageFailure ? 2 : 1,
+        src: `https://i0.hdslb.com/bfs/new_dyn/image-${files.length}.png` } });
+    } }),
     locator(selector) {
       const target = {
         first: () => target,
-        waitFor: async () => { if (selector === missing) throw new Error('missing'); },
-        fill: async () => { if (selector === missing) throw new Error('missing'); },
+        waitFor: async () => { if (selector === missing || (modern && ['.submit-container .submit-add', 'span.submit-add'].includes(selector))) throw new Error('missing'); },
+        fill: async value => { if (selector === missing) throw new Error('missing'); if (selector.includes('title')) title = value; },
+        inputValue: async () => title,
+        evaluate: async (expression, argument) => runInNewContext(`(${expression})`)({ editor }, argument),
         press: async () => {}, setInputFiles: async () => {},
-        getAttribute: async () => null,
+        getAttribute: async name => name === 'src' && selector === '.selected-cover img' && coverReady
+          ? 'https://i0.hdslb.com/bfs/new_dyn/cover.png' : null,
         innerText: async () => selector === 'body' ? clicked ? after : before : upload,
         click: async () => {
+          buttons.push(selector);
+          if (!['.submit-container .submit-add', 'span.submit-add', 'button:text-is("发布")'].includes(selector)) {
+            if (selector === 'button:text-is("确定")') coverReady = true;
+            return;
+          }
           clicked++;
           if (payload) events.emit('response', {
-            url: () => 'https://api.bilibili.com' + (kind === 'video' ? '/x/vu/web/add/v3' : '/x/article/creative/article/submit'),
+            url: () => 'https://api.bilibili.com' + (kind === 'video' ? '/x/vu/web/add/v3'
+              : modern ? '/x/dynamic/feed/create/opus' : '/x/article/creative/article/submit'),
             request: () => ({ method: () => 'POST' }), json: async () => payload,
           });
           if (clickError) throw new Error('click timeout');
@@ -48,16 +67,74 @@ test('模拟专栏投稿只点击一次，保留平台受理状态和作品链�
   assert.equal(fake.listenerCount('response'), 0);
 });
 
+test('新版带图专栏保留段落和图片顺序，精确点击发布并识别 opus 回执', async t => {
+  const fake = page(t, { modern: true, payload: { code: 0, data: { dyn_id_str: '1270000000000000001' } } });
+  const result = await publishBilibiliDraft(fake, { ...article, body: '第一段\r\n\r\n第二段', imagePaths: ['one.png', 'two.png'], coverImageIndex: 1 });
+  assert.equal(result.status, 'submitted');
+  assert.equal(result.remoteId, 'opus:1270000000000000001');
+  assert.equal(result.remoteUrl, 'https://www.bilibili.com/opus/1270000000000000001');
+  assert.deepEqual(fake.files, ['one.png', 'two.png']);
+  assert.deepEqual(Array.from(fake.document().content.slice(0, 3), node => node.content?.[0]?.text ?? ''), ['第一段', '', '第二段']);
+  assert.equal(fake.clicks(), 1);
+  assert.equal(fake.buttons.at(-1), 'button:text-is("发布")');
+  assert.ok(fake.buttons.includes('.select-img--item:nth-child(2)'));
+});
+
+test('点击前文字或图片顺序被修改时拒绝提交', async t => {
+  for (const mutate of [
+    doc => { doc.content[0].content[0].text = '被修改'; },
+    doc => { const images = doc.content.filter(node => node.type === 'enhancedImage'); [images[0].attrs.src, images[1].attrs.src] = [images[1].attrs.src, images[0].attrs.src]; },
+  ]) {
+    const fake = page(t);
+    const result = await publishBilibiliDraft(fake, { ...article, imagePaths: ['one.png', 'two.png'] }, {
+      beforeSubmit: async () => { mutate(fake.document()); return true; },
+    });
+    assert.equal(result.status, 'failed');
+    assert.match(result.message, /点击前/);
+    assert.equal(fake.clicks(), 0);
+  }
+});
+
+test('新版回执的大整数不能从不安全的 JSON number 猜作品号', async t => {
+  const fake = page(t, { modern: true, payload: { code: 0, data: { dyn_id: 1270000000000000001 } } });
+  const result = await publishBilibiliDraft(fake, article);
+  assert.equal(result.status, 'submitted');
+  assert.equal(result.remoteId, undefined);
+});
+
+test('点击前封面被清除时拒绝提交', async t => {
+  const fake = page(t);
+  const result = await publishBilibiliDraft(fake, { ...article, imagePaths: ['one.png'], coverImageIndex: 0 }, {
+    beforeSubmit: async () => { fake.clearCover(); return true; },
+  });
+  assert.equal(result.status, 'failed'); assert.equal(fake.clicks(), 0);
+});
+
+test('已审稿件图片和封面位置传给浏览器，不默认把首图当封面', async () => {
+  const { browserDraft } = await import('../dist/tasks/application/browser-draft.js');
+  const db = { variant: { findUniqueOrThrow: async query => {
+    assert.equal(query.select.assets.select.isCover, true);
+    assert.equal(query.select.assets.orderBy.position, 'asc');
+    return { ...article, platformFields: {}, videoAsset: null, assets: [
+      { isCover: false, asset: { storageKey: 'one' } }, { isCover: true, asset: { storageKey: 'two' } },
+    ] };
+  } } };
+  const draft = await browserDraft(db, { imagePath: async (_ws, key) => `/images/${key}` }, 'workspace', 'variant', 'task');
+  assert.equal(draft.coverImageIndex, 1);
+  assert.deepEqual(draft.imagePaths, ['/images/one', '/images/two']);
+});
+
 test('租约失效、未填完整或提交前验证码均不点击', async t => {
   const fake = page(t);
   assert.equal((await publishBilibiliDraft(fake, article, { beforeSubmit: async () => false })).status, 'failed');
   assert.equal(fake.clicks(), 0);
   assert.equal((await publishBilibiliDraft(fake, { ...article, title: '长'.repeat(41) })).status, 'failed');
   assert.equal(fake.clicks(), 0, 'never silently truncate approved text');
-  const incomplete = await publishBilibiliDraft(fake, { ...article, imagePaths: ['fixture.png'] });
+  const brokenImage = page(t, { imageFailure: true });
+  const incomplete = await publishBilibiliDraft(brokenImage, { ...article, imagePaths: ['fixture.png'] });
   assert.equal(incomplete.status, 'failed');
   assert.match(incomplete.message, /未填完整/);
-  assert.equal(fake.clicks(), 0);
+  assert.equal(brokenImage.clicks(), 0);
   const verified = page(t, { before: '安全验证' });
   assert.equal((await publishBilibiliDraft(verified, article)).status, 'failed');
   assert.equal(verified.clicks(), 0);

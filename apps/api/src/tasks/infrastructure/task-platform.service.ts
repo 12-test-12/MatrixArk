@@ -112,9 +112,6 @@ export class TaskPlatformService {
       || (variant.videoAssetId && [...variant.body.trim()].length > 2000))) {
       throw new ConflictException('已审内容超过浏览器投稿页长度限制，请调整后重新审核，或选择人工发布');
     }
-    if (mode === 'browser_auto' && !variant.videoAssetId && variant.assets.length > 0) {
-      throw new ConflictException('专栏正文图片目前需要人工插入，请选择浏览器辅助或人工交接');
-    }
     if (isUnverifiedBilibiliAccount(account)) throw new ConflictException(bilibiliAuthorizationRequired);
     if (!account.externalId || !account.authCheckedAt) throw new ConflictException(`账号「${account.displayName}」尚未通过平台身份核验`);
     if (account.archivedAt) throw new ConflictException('账号已归档，请先恢复账号');

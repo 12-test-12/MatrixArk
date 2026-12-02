@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { validateVariant } from '@matrixark/shared';
+import { PLATFORM_TAGS, validateVariant } from '@matrixark/shared';
 
 export const automationPlanSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -15,7 +15,9 @@ export type AutomationPlanInput = z.infer<typeof automationPlanSchema>;
 
 const text = z.object({
   title: z.string().trim().min(1).max(80), body: z.string().trim().min(1).max(16000),
-  tags: z.array(z.string().trim().min(1).max(20)).max(10),
+  tags: z.array(z.string().trim().min(1, '话题不能为空')
+    .max(PLATFORM_TAGS.maxLength, `单个话题最长 ${PLATFORM_TAGS.maxLength} 字`)
+  ).max(PLATFORM_TAGS.maxCount, `话题最多 ${PLATFORM_TAGS.maxCount} 个`),
 }).strict();
 export const automationDraftSchema = z.object({
   suitable: z.boolean(), reason: z.string().trim().min(1).max(300),

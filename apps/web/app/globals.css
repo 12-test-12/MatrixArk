@@ -4170,6 +4170,11 @@ textarea {
   color: var(--accent-dark);
 }
 
+.manage-prompt-chip {
+  border-style: dashed;
+  color: var(--muted);
+}
+
 .ai-sender {
   display: grid;
   gap: 8px;
@@ -6183,7 +6188,7 @@ button.stat-card.is-interactive.active {
   background: linear-gradient(180deg var(--in-oklab), var(--surface-raised) 0%, var(--paper) 100%);
   color: var(--ink);
   box-shadow: var(--shadow-md), 0 28px 64px -22px rgba(7, 10, 22, 0.58);
-  overflow: hidden;
+  overflow: hidden auto;
   opacity: 0;
   transition-property: opacity, transform, filter, display, overlay;
   transition-duration: 0.26s;
@@ -6246,6 +6251,8 @@ button.stat-card.is-interactive.active {
 
 .confirm-surface {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 16px;
   padding: 20px 22px 18px;
 }
@@ -6342,10 +6349,13 @@ button.stat-card.is-interactive.active {
   line-height: 1.3;
   letter-spacing: -0.015em;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .confirm-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
 }
 
@@ -6381,6 +6391,7 @@ button.stat-card.is-interactive.active {
   font-size: 13.5px;
   line-height: 1.6;
   color: var(--ink-secondary);
+  overflow-wrap: anywhere;
 }
 
 .confirm-impacts {
@@ -6401,6 +6412,11 @@ button.stat-card.is-interactive.active {
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--muted);
+}
+
+.confirm-impacts li > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .confirm-impact-dot {
@@ -6506,6 +6522,155 @@ button.stat-card.is-interactive.active {
 
   .confirm-shortcut {
     text-align: center;
+  }
+}
+
+.prompt-dialog {
+  margin: auto;
+  width: min(680px, calc(100dvw - 24px));
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg var(--in-oklab), var(--surface-raised) 0%, var(--paper) 100%);
+  color: var(--ink);
+  box-shadow: var(--shadow-md), 0 28px 64px -22px rgba(7, 10, 22, 0.58);
+  overflow: hidden auto;
+}
+
+.prompt-surface {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 16px;
+  padding: 20px 22px 18px;
+}
+
+.prompt-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 14px;
+}
+
+.prompt-crest {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  border: 1px solid var(--accent-subtle);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.prompt-head-copy {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.prompt-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.prompt-close {
+  justify-self: end;
+}
+
+.prompt-rows {
+  display: grid;
+  gap: 12px;
+}
+
+.prompt-row {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface-subcard);
+}
+
+.prompt-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.prompt-row-head > input {
+  flex: 1 1 200px;
+  min-height: 34px;
+}
+
+.prompt-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.prompt-row .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.prompt-row-delete {
+  color: var(--quiet);
+}
+
+.prompt-row-delete:hover:not(:disabled) {
+  color: light-dark(#dc2626, #f87171);
+  border-color: color-mix(in oklab, #ef4444 40%, var(--line));
+  background: light-dark(#fef2f2, #311111);
+}
+
+.prompt-row textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.prompt-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+@media (max-width: 640px) {
+  .prompt-dialog {
+    margin: auto auto 0;
+    width: 100dvw;
+    max-width: 100dvw;
+    max-height: calc(100dvh - 24px);
+    border-radius: 18px 18px 0 0;
+    border-bottom: 0;
+  }
+
+  .prompt-surface {
+    padding: 18px 16px max(18px, env(safe-area-inset-bottom));
+  }
+
+  .prompt-footer {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 

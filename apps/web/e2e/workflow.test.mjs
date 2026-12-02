@@ -95,6 +95,68 @@ test('operator-can-read-own-handoff-but-cannot-create-or-review', { timeout: 60_
   f.assertHealthy();
 });
 
+test('archive-confirmation-keeps-long-target-within-dialog', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { loggedIn: true });
+  const { page } = f;
+  await page.addInitScript(({ workspaceId }) => {
+    localStorage.setItem('matrixark-navigation:owner-fixture', JSON.stringify({ workspaceId, locations: { [workspaceId]: { section: 'manuscripts' } } }));
+  }, { workspaceId });
+  await page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await page.getByRole('heading', { name: '原稿与审核', exact: true }).waitFor();
+  await page.getByRole('button', { name: '新建原稿', exact: true }).first().click();
+  await page.getByLabel('标题', { exact: true }).fill('1'.repeat(200));
+  await page.getByLabel('正文', { exact: true }).fill('仅存在于模拟 API 中的弹窗布局测试稿。');
+  await page.getByRole('button', { name: '创建原稿', exact: true }).click();
+  for (const viewport of [{ width: 1584, height: 960 }, { width: 390, height: 844 }, { width: 390, height: 400 }]) {
+    await page.setViewportSize(viewport);
+    await page.getByRole('button', { name: '归档稿件', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '归档当前原稿？', exact: true });
+    await dialog.waitFor();
+    await page.waitForFunction(() => document.querySelector('dialog.confirm-dialog')?.getAnimations({ subtree: true }).every(animation => animation.playState === 'finished'));
+    const layout = await dialog.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return {
+        width: element.clientWidth, scrollWidth: element.scrollWidth, scrollLeft: element.scrollLeft,
+        contained: ['.confirm-head', '.confirm-title', '.confirm-body', '.confirm-footer'].every(selector => {
+          const child = element.querySelector(selector).getBoundingClientRect();
+          return child.left >= rect.left && child.right <= rect.right;
+        }),
+      };
+    });
+    assert.ok(layout.scrollWidth <= layout.width + 1 && layout.scrollLeft === 0 && layout.contained,
+      `弹窗不应横向溢出或被焦点滚动裁切：${JSON.stringify({ viewport, ...layout })}`);
+    await mkdir(resolve('test-results/browser'), { recursive: true });
+    await dialog.screenshot({ path: resolve(`test-results/browser/confirm-fixed-${viewport.width}x${viewport.height}.png`) });
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  assert.equal(f.calls.some(call => call.method === 'DELETE'), false, '取消不能触发归档');
+  f.assertHealthy();
+});
+
+test('topic-ai-card-distinguishes-saved-settings-from-model-readiness', { timeout: 60_000 }, async t => {
+  for (const scenario of [
+    { label: '待配置', aiStatus: { provider: null, model: null } },
+    { label: '待配置', aiStatus: { provider: null, model: null, configurationError: '配置不可读取，请重新保存' } },
+    { label: '已保存配置', aiStatus: { provider: 'ollama', model: 'qwen2.5:7b', isLocal: true } },
+    { label: '读取失败', aiStatusError: true },
+  ]) {
+    const f = await fixture(t, { loggedIn: true, ...scenario });
+    await f.page.addInitScript(({ workspaceId }) => {
+      localStorage.setItem('matrixark-navigation:owner-fixture', JSON.stringify({ workspaceId, locations: { [workspaceId]: { section: 'topics' } } }));
+    }, { workspaceId });
+    await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+    const card = f.page.locator('.stat-card').filter({ has: f.page.getByText('AI 拆解模型', { exact: true }) });
+    await card.getByText(scenario.label, { exact: true }).waitFor();
+    assert.ok(!(await card.innerText()).includes('已就绪'));
+    if (scenario.aiStatus?.provider) await card.getByText(/连接测试确认/).waitFor();
+    else assert.ok(!(await card.innerText()).includes('qwen2.5:7b'), '无配置或失败时不能展示默认模型');
+    await mkdir(resolve('test-results/browser'), { recursive: true });
+    await card.screenshot({ path: resolve(`test-results/browser/ai-status-${scenario.label}.png`) });
+    f.assertHealthy();
+  }
+});
+
 test('task-list-service-failure-is-visible-and-retry-recovers', { timeout: 60_000 }, async t => {
   const f = await fixture(t, { loggedIn: true, seeded: true });
   // 从已保存的导航恢复到任务页，覆盖刷新恢复后的首次加载失败。
