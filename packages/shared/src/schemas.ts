@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CHANNEL_KINDS, PLATFORMS, PUBLISH_MODES, type JsonValue } from './platform.js';
+import { PLATFORM_TAGS } from './variant-rules.js';
 
 export const emailSchema = z.string().trim().toLowerCase().email('邮箱格式不对');
 export const passwordSchema = z.string().min(8, '密码至少 8 位').max(72);
@@ -16,10 +17,16 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(72),
 });
 
+const tagsSchema = z.array(
+  z.string().trim().min(1, '话题不能为空')
+    .max(PLATFORM_TAGS.maxLength, `单个话题最长 ${PLATFORM_TAGS.maxLength} 字`),
+).max(PLATFORM_TAGS.maxCount, `话题最多 ${PLATFORM_TAGS.maxCount} 个`).default([]);
+const optionalTagsSchema = tagsSchema.optional();
+
 export const createManuscriptSchema = z.object({
-  title: z.string().trim().min(1, '标题不能为空').max(200),
-  body: z.string().trim().min(1, '正文不能为空').max(50000),
-  tags: z.array(z.string().trim().min(1).max(20)).max(30).default([]),
+  title: z.string().trim().min(1, '标题不能为空').max(200, '标题最长 200 字'),
+  body: z.string().trim().min(1, '正文不能为空').max(50000, '正文最长 50000 字'),
+  tags: tagsSchema,
 });
 
 export const updateManuscriptSchema = createManuscriptSchema.partial();
@@ -35,7 +42,7 @@ const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 export const updateVariantSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   body: z.string().trim().min(1).max(50000).optional(),
-  tags: z.array(z.string().trim().min(1).max(30)).max(30).optional(),
+  tags: optionalTagsSchema,
   assetIds: z.array(z.string().uuid()).refine((ids) => new Set(ids).size === ids.length, '图片不能重复').optional(),
   coverAssetId: z.string().uuid().nullable().optional(),
   platformFields: z.record(jsonValueSchema).optional(),
