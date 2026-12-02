@@ -43,7 +43,10 @@ function page(t, { payload = { code: 0, data: { id: 123 } }, before = '', after 
         waitFor: async () => { if (selector === missing || (modern && ['.submit-container .submit-add', 'span.submit-add'].includes(selector))) throw new Error('missing'); },
         fill: async value => { if (selector === missing) throw new Error('missing'); if (selector.includes('title')) title = value; },
         inputValue: async () => title,
-        evaluate: async (expression, argument) => runInNewContext(`(${expression})`)({ editor }, argument),
+        evaluate: async (expression, argument) => {
+          assert.equal(typeof expression, 'function', 'Locator.evaluate 必须接收可被 Playwright 执行的函数回调');
+          return runInNewContext(`(${expression})`)({ editor }, argument);
+        },
         press: async () => {}, setInputFiles: async () => {},
         getAttribute: async name => name === 'src' && selector === '.selected-cover img' && coverReady
           ? 'https://i0.hdslb.com/bfs/new_dyn/cover.png' : null,
@@ -250,8 +253,8 @@ test('打开后的 UID 检查失败会释放自己的窗口，不关闭人工已
 test('多账号浏览器串行领取，其他自动通道继续执行', async () => {
   const { TaskDispatchService } = await import('../dist/tasks/dispatch/task-dispatch.service.js');
   const tasks = [
-    { id: 'one', accountId: 'a', selectedMode: 'browser_auto', scheduledAt: new Date(0) },
-    { id: 'two', accountId: 'b', selectedMode: 'browser_auto', scheduledAt: new Date(0) },
+    { id: 'one', workspaceId: 'ws-a', accountId: 'a', selectedMode: 'browser_auto', scheduledAt: new Date(0) },
+    { id: 'two', workspaceId: 'ws-b', accountId: 'b', selectedMode: 'browser_auto', scheduledAt: new Date(0) },
     { id: 'three', accountId: 'c', selectedMode: 'sandbox', scheduledAt: new Date(0) },
   ];
   const done = new Set(), executed = [];

@@ -68,6 +68,17 @@ export class ContentService {
     });
   }
 
+  async removeManuscriptImage(workspaceId: string, manuscriptId: string, assetId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockManuscript(tx, workspaceId, manuscriptId);
+      const asset = await tx.asset.findFirst({ where: { id: assetId, workspaceId, manuscriptId, kind: 'manuscript_image', removedAt: null } });
+      if (!asset) throw new NotFoundException('原稿图片不存在');
+      // 素材退出备选列表，已审版本和历史任务继续通过 assetId 读取原文件。
+      await tx.asset.update({ where: { id: asset.id }, data: { removedAt: new Date() } });
+      return { ok: true };
+    });
+  }
+
   async archiveManuscript(workspaceId: string, id: string, userId: string, archive: boolean) {
     return this.prisma.$transaction(async (tx) => {
       const manuscript = await this.lockManuscript(tx, workspaceId, id, true);
@@ -108,6 +119,7 @@ export class ContentService {
       where: {
         workspaceId: manuscript.workspaceId,
         manuscriptId: manuscript.id,
+        ...(!assetIds && { removedAt: null }),
         kind: 'manuscript_image',
         mimeType: { in: imageTypes },
         id: assetIds && { in: assetIds },

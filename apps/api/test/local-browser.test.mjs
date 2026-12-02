@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1/matrixark_browser_test';
-const { LocalBrowserProfiles } = await import('../dist/accounts/local-browser-profiles.js');
+const { LocalBrowserProfiles, BrowserBusyException } = await import('../dist/accounts/local-browser-profiles.js');
 const { BilibiliBrowserService } = await import('../dist/accounts/bilibili-browser.service.js');
 const { BilibiliBrowserController } = await import('../dist/accounts/bilibili-browser.controller.js');
 const {
@@ -141,6 +141,51 @@ test('global browser lock covers separate manager instances and browser exit rel
   assert.equal((await other.get('ws-2', second.id)).accountId, null);
 });
 
+test('跨工作室人工窗口占用时只能等待，关闭后预约可以无竞争地打开对应 Profile', async t => {
+  const { profiles, options } = await setup(t);
+  const a = await profiles.open('ws-a', 'account-a', '111');
+  await profiles.check('ws-a', a.id, async () => 'account-a');
+  await profiles.close('ws-a', a.id);
+  const b = await profiles.open('ws-b', 'account-b', '111');
+  await profiles.check('ws-b', b.id, async () => 'account-b');
+  await profiles.close('ws-b', b.id);
+  const peer = new LocalBrowserProfiles(options);
+  peer.launch = profiles.launch;
+  t.after(() => peer.onModuleDestroy());
+  await profiles.open('ws-a', 'account-a', '111', a.id);
+  assert.equal((await profiles.requireVerified('ws-b', 'account-b', '111', { allowBusy: true })).id, b.id);
+  await assert.rejects(peer.reservePublishing('ws-b', 'account-b'), BrowserBusyException);
+  assert.equal(profiles.getTaskStatus('ws-a', 'any').opened, true, '不关闭人工窗口');
+  await profiles.close('ws-a', a.id);
+  const reservation = await peer.reservePublishing('ws-b', 'account-b');
+  await assert.rejects(profiles.open('ws-a', 'account-a', '111', a.id), BrowserBusyException);
+  await assert.rejects(peer.open('ws-a', 'account-a', '111', a.id, { reservationToken: reservation.token }), /预约/);
+  const opened = await peer.open('ws-b', 'account-b', '111', b.id, { reservationToken: reservation.token });
+  assert.equal(opened.id, b.id);
+  await reservation.release();
+  await assert.rejects(profiles.reservePublishing('ws-a', 'account-a'), BrowserBusyException, '消费后的预约不能释放活动窗口的锁');
+  await peer.close('ws-b', b.id);
+  await (await profiles.reservePublishing('ws-a', 'account-a')).release();
+});
+
+test('预约后放弃领取和启动失败均释放锁，服务退出也释放未消费的预约', async t => {
+  const { profiles, options } = await setup(t);
+  const session = await profiles.open('ws', 'account', '111');
+  await profiles.close('ws', session.id);
+  const reservation = await profiles.reservePublishing('ws', 'account');
+  await reservation.release();
+  await reservation.release();
+  const next = await profiles.reservePublishing('ws', 'account');
+  profiles.launch = async () => { throw new Error('launch failed'); };
+  await assert.rejects(profiles.open('ws', 'account', '111', session.id, { reservationToken: next.token }));
+  await next.release();
+  await profiles.reservePublishing('ws', 'account');
+  await profiles.onModuleDestroy();
+  const peer = new LocalBrowserProfiles(options);
+  t.after(() => peer.onModuleDestroy());
+  await (await peer.reservePublishing('other-workspace', 'other-account')).release();
+});
+
 test('parallel opens, unsafe IDs and cross-workspace access are rejected', async (t) => {
   const { profiles } = await setup(t);
   const results = await Promise.allSettled([profiles.open('ws-1', null, null), profiles.open('ws-1', null, null)]);
@@ -161,6 +206,34 @@ test('a failed launch preserves a retryable session and does not leak browser er
   const [session] = await profiles.list('ws-1');
   profiles.launch = launch;
   await profiles.open('ws-1', null, null, session.id);
+});
+
+test('browser launch timeout, missing executable and page navigation failure have distinct errors', async t => {
+  const { profiles, contexts } = await setup(t);
+  const launch = profiles.launch;
+  for (const [failure, expected] of [
+    [Object.assign(new Error('Timeout 20000ms exceeded. private profile path'), { name: 'TimeoutError' }), /浏览器启动超时/],
+    [new Error("Executable doesn't exist at private profile path"), /未找到本机 Edge/],
+  ]) {
+    profiles.launch = async () => { throw failure; };
+    await assert.rejects(profiles.open('ws-1', null, null), error => {
+      assert.equal(error.getStatus(), 502);
+      assert.match(error.message, expected);
+      assert.equal(error.message.includes('private profile path'), false);
+      return true;
+    });
+  }
+  profiles.launch = async (...args) => {
+    const context = await launch(...args);
+    context.pages = () => [{ goto: async () => { throw new Error('navigation failed'); } }];
+    return context;
+  };
+  await assert.rejects(profiles.open('ws-1', null, null), /已启动.*登录页加载失败/);
+  assert.equal(profiles.getTaskStatus('ws-1', 'task').opened, false);
+  profiles.launch = launch;
+  const session = await profiles.open('ws-1', null, null);
+  assert.equal(session.opened, true, '所有失败路径释放锁，后续可以重新打开');
+  assert.equal(contexts.length, 2);
 });
 
 test('profile directory links cannot escape the local data directory', async (t) => {

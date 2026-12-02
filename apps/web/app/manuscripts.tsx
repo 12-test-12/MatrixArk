@@ -600,6 +600,19 @@ function ManuscriptDetail({ scope, role, id, accounts, drafts, reviewFilter, cha
       refresh();
     }, '原稿配图已加入待审核版本。');
   }
+  async function removeOriginalPicture(asset: Manuscript['assets'][number]) {
+    const confirmed = await askConfirm({
+      tone: 'warning', title: '移除原稿图片？', target: asset.filename,
+      description: '这张图片将从原稿的备选素材中移除。',
+      impacts: ['已生成的平台版本及历史任务仍保留引用的图片', '如需更换发布图片，请编辑平台版本并保存为新版本'],
+      confirmLabel: '确认移除图片',
+    });
+    if (!confirmed) return;
+    void action.run(async () => {
+      await api(scope + '/manuscripts/' + id + '/assets/' + asset.id, { method: 'DELETE' });
+      refresh();
+    }, '图片已从原稿素材中移除。');
+  }
   function uploadVideo(file?: File) {
     if (!file) return;
     setPickedVideo(file);
@@ -665,9 +678,14 @@ function ManuscriptDetail({ scope, role, id, accounts, drafts, reviewFilter, cha
             }} />
         </label>}
       </div>
+      <p className="muted small">原稿配图是备选素材。更换发布图片，请编辑下方平台版本并保存为新版本，重新审核后发布。</p>
       {manuscript.assets.length > 0 ? <div className="picture-grid source-pictures">
         {manuscript.assets.map((asset) => <div className="picture" key={asset.id}>
           <ReviewPicture src={imageUrl(scope, asset.id)} label={asset.filename} />
+          {editable && <div className="picture-tools">
+            <button type="button" className="text-button" disabled={action.busy || videoAction.busy}
+              aria-label={`移除原稿图片：${asset.filename}`} onClick={() => { void removeOriginalPicture(asset); }}>移除</button>
+          </div>}
         </div>)}
       </div> : <p className="muted small">暂无配图。小红书图文至少需要 1 张。</p>}
       <div className="section-line variant-heading">

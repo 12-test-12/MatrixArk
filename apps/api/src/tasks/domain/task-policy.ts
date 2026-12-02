@@ -1,9 +1,10 @@
 import type { PublishReceipt } from '@matrixark/adapters';
 import { type PublishInput } from '@matrixark/adapters';
-import { COMMITTED_STATUSES } from '@matrixark/shared';
+import { BROWSER_WAIT_MESSAGE, COMMITTED_STATUSES } from '@matrixark/shared';
 import { ConflictException } from '@nestjs/common';
 import { Prisma, type ChannelAccount, type ChannelKind, type Platform, type PublicationMetrics, type PublishResult, type PublishTask, type TaskStatus } from '@prisma/client';
 import { inspectSnapshot, variantSnapshot } from '../../content/content.service';
+import type { BrowserReservation } from '../../accounts/local-browser-profiles';
 
 export const bilibiliAuthorizationRequired = 'B 站账号尚未通过官方授权，请连接已授权账号后重新安排发布';
 
@@ -24,6 +25,7 @@ export const publishableVariant = {
 export type PublishableVariant = Prisma.VariantGetPayload<{ include: typeof publishableVariant }>;
 
 export type AutomaticClaim = {
+  browserReservation?: BrowserReservation;
   task: PublishTask;
   variant: PublishableVariant;
   account: ChannelAccount;
@@ -49,7 +51,8 @@ export function presentTask<T extends PublishTask & { result?: PublishResult | n
     || COMMITTED_STATUSES.includes(task.status);
   const executionChannelStatus = task.executionChannel ? 'known'
     : wasDispatched ? 'historical_unknown' : 'not_dispatched';
-  return { ...task, executionChannelStatus, isSandbox: task.executionChannel ? task.executionChannel === 'sandbox' : null };
+  return { ...task, executionChannelStatus, isSandbox: task.executionChannel ? task.executionChannel === 'sandbox' : null,
+    browserWaiting: task.status === 'scheduled' && task.selectedMode === 'browser_auto' && task.lastError === BROWSER_WAIT_MESSAGE };
 }
 
 export function assetUrl(workspaceId: string, assetId: string) {

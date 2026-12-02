@@ -89,13 +89,13 @@ export function ReviewPicture({ src, label }: { src: string; label: string }) {
   </>;
 }
 
-export function TaskBadge({ status }: { status: TaskStatus }) {
+export function TaskBadge({ status, label }: { status: TaskStatus; label?: string }) {
   const tone = status === 'published' ? 'green'
     : status === 'handed_off' || status === 'unknown' ? 'amber'
       : status === 'failed' ? 'red'
         : status === 'scheduled' || status === 'dispatching' ? 'violet'
           : status === 'under_review' || status === 'submitted' ? 'sky' : 'gray';
-  return <span className={`badge ${tone}`}><span className="badge-dot" aria-hidden="true" />{taskLabel[status]}</span>;
+  return <span className={`badge ${tone}`}><span className="badge-dot" aria-hidden="true" />{label ?? taskLabel[status]}</span>;
 }
 
 export type StatTone = 'neutral' | 'violet' | 'green' | 'amber' | 'red' | 'sky';

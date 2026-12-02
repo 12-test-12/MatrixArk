@@ -1700,6 +1700,11 @@ textarea {
   max-width: 460px;
 }
 
+.source-pictures .picture-tools .text-button {
+  min-width: 44px;
+  min-height: 36px;
+}
+
 .platform-icon {
   display: grid;
   place-items: center;

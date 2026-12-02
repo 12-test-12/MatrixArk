@@ -51,7 +51,7 @@ type LocatorLike = {
   isVisible?(): Promise<boolean>;
   getAttribute?(name: string): Promise<string | null>;
   inputValue?(options?: { timeout?: number }): Promise<string>;
-  evaluate?(expression: string, argument?: unknown): Promise<unknown>;
+  evaluate?(expression: (element: any, argument: any) => unknown, argument?: unknown): Promise<unknown>;
 };
 
 type FrameLike = {
@@ -233,20 +233,20 @@ function topicSuffix(tags: readonly string[]): string {
 }
 
 // 使用编辑器事务写入段落；直接 fill(contenteditable) 会把换行塞进同一个文本节点。
-const writeArticle = `(element, text) => {
+const writeArticle = (element: any, text: string) => {
   const editor = element.editor;
   if (!editor?.commands?.setContent) return false;
-  return editor.commands.setContent({ type: 'doc', content: text.split('\\n').map(line => ({
+  return editor.commands.setContent({ type: 'doc', content: text.split('\n').map(line => ({
     type: 'paragraph', ...(line ? { content: [{ type: 'text', text: line }] } : {})
   })) }, true);
-}`;
-const readArticle = `(element) => {
+};
+const readArticle = (element: any) => {
   const editor = element.editor;
   if (!editor?.getJSON) return null;
-  const doc = editor.getJSON(), images = [];
-  const textOf = node => node.type === 'text' ? node.text || '' : node.type === 'hardBreak' ? '\\n'
+  const doc = editor.getJSON(), images: ArticleState['images'] = [];
+  const textOf = (node: any): string => node.type === 'text' ? node.text || '' : node.type === 'hardBreak' ? '\n'
     : (node.content || []).map(textOf).join('');
-  const walk = node => {
+  const walk = (node: any) => {
     if (['image', 'enhancedImage'].includes(node.type)) images.push({
       status: node.attrs?.status ?? 1, url: node.attrs?.['data-url'] || node.attrs?.src || '',
       message: typeof node.attrs?.message === 'string' ? node.attrs.message : ''
@@ -254,8 +254,8 @@ const readArticle = `(element) => {
     (node.content || []).forEach(walk);
   };
   walk(doc);
-  return { text: (doc.content || []).filter(node => node.type === 'paragraph').map(textOf).join('\\n').trim(), images };
-}`;
+  return { text: (doc.content || []).filter((node: any) => node.type === 'paragraph').map(textOf).join('\n').trim(), images };
+};
 type ArticleState = { text: string; images: { status: number; url: string; message: string }[] };
 const uploadedImage = (url: string) => {
   try { const parsed = new URL(url); return ['http:', 'https:'].includes(parsed.protocol)
@@ -267,19 +267,19 @@ async function articleState(editor: LocatorLike): Promise<ArticleState | null> {
 }
 
 // 只移除本轮失败占位，保留已上传的图片、顺序和正文；上传结果不明时禁止重传。
-const removeFailedArticleImage = `(element, { index, uploaded }) => {
-  const editor = element.editor, images = [];
+const removeFailedArticleImage = (element: any, { index, uploaded }: { index: number; uploaded: string[] }) => {
+  const editor = element.editor, images: { node: any; position: number }[] = [];
   if (!editor?.state?.doc || !editor.view) return false;
-  editor.state.doc.descendants((node, position) => {
+  editor.state.doc.descendants((node: any, position: number) => {
     if (['image', 'enhancedImage'].includes(node.type.name)) images.push({ node, position });
   });
-  if (images.length !== index + 1 || images[index].node.attrs.status !== 2
+  const failed = images[index];
+  if (!failed || images.length !== index + 1 || failed.node.attrs.status !== 2
     || images.slice(0, index).some(({ node }, i) => node.attrs.status !== 1
       || (node.attrs['data-url'] || node.attrs.src || '') !== uploaded[i])) return false;
-  const failed = images[index];
   editor.view.dispatch(editor.state.tr.delete(failed.position, failed.position + failed.node.nodeSize));
   return true;
-}`;
+};
 
 async function prepareArticleImages(page: PrefillPageLike, roots: FrameLike[], editor: LocatorLike,
   draft: BilibiliBrowserDraft): Promise<string | null> {
@@ -290,7 +290,7 @@ async function prepareArticleImages(page: PrefillPageLike, roots: FrameLike[], e
       if (!toolbar?.click) return '未找到正文图片上传工具，请人工处理';
       let ready = false, polls = 120;
       for (let attempt = 0; attempt < 3 && !ready; attempt++) {
-        await editor.evaluate('(element) => element.editor.commands.focus("end")');
+        await editor.evaluate(element => element.editor.commands.focus('end'));
         // 必须先接住临时文件框；B 站选择文件后立即移除 input，不能靠固定 input 选择器。
         const chooser = page.waitForEvent('filechooser', { timeout: 5_000 });
         void chooser.catch(() => undefined);

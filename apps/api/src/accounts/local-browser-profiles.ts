@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { BadGatewayException, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { z } from 'zod';
 import { readBilibiliPublicationStatuses, type BrowserStatusTarget } from './bilibili-browser-status';
@@ -45,14 +45,18 @@ type ActiveBrowser = {
   watchingCapture?: boolean;
   activeTask?: ActiveTaskState;
 };
+export class BrowserBusyException extends ConflictException {}
+export type BrowserReservation = { token: string; release(): Promise<void> };
 const samePath = (left: string, right: string) => process.platform === 'win32'
   ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right);
 
 // 会话记录与 Cookie 都留在本机；数据库仅保存现有账号身份。
 export class LocalBrowserProfiles {
+  private readonly logger = new Logger(LocalBrowserProfiles.name);
   private active?: ActiveBrowser;
   private operating = false;
   private releasing = Promise.resolve();
+  private reservation?: { token: string; workspaceId: string; accountId: string };
 
   constructor(private readonly options: Options) {}
 
@@ -117,15 +121,15 @@ export class LocalBrowserProfiles {
     await rename(temporary, join(directory, 'session.json'));
   }
 
-  async requireVerified(workspaceId: string, accountId: string, expectedUid: string, options?: { allowSwitch?: boolean }) {
+  async requireVerified(workspaceId: string, accountId: string, expectedUid: string, options?: { allowSwitch?: boolean; allowBusy?: boolean }) {
     if (!this.enabled) throw new ConflictException('本机未启用浏览器辅助，请在本地模式运行 MatrixArk');
     const session = (await this.list(workspaceId)).find((item) => item.accountId === accountId);
     if (!session || session.error) throw new ConflictException('该账号没有可用的本地浏览器 Profile，请先连接浏览器');
     if (session.status !== 'verified' || session.expectedUid !== expectedUid || session.verifiedUid !== expectedUid) {
       throw new ConflictException('本地浏览器登录尚未核验或已失效，请重新检查登录 UID');
     }
-    if (this.active && (this.active.workspaceId !== workspaceId || (this.active.id !== session.id && !options?.allowSwitch))) {
-      throw new ConflictException('本机有其他账号浏览器正在使用，请先关闭后再选择浏览器辅助');
+    if (!options?.allowBusy && this.active && (this.active.workspaceId !== workspaceId || (this.active.id !== session.id && !options?.allowSwitch))) {
+      throw new BrowserBusyException('本机有其他账号浏览器正在使用，请先关闭后再选择浏览器辅助');
     }
     const profile = join(await this.directory(workspaceId, session.id), 'profile');
     try {
@@ -134,9 +138,24 @@ export class LocalBrowserProfiles {
     return session;
   }
 
-  private async operation<T>(run: () => Promise<T>): Promise<T> {
+  async reservePublishing(workspaceId: string, accountId: string): Promise<BrowserReservation> {
+    return this.operation(async () => {
+      if (this.active) throw new BrowserBusyException('本机浏览器正在使用');
+      const reservation = { token: await this.acquireLock(), workspaceId, accountId };
+      this.reservation = reservation;
+      return { token: reservation.token, release: async () => {
+        if (this.reservation !== reservation) return;
+        await this.releaseLock(reservation.token);
+        this.reservation = undefined;
+      } };
+    });
+  }
+
+  private async operation<T>(run: () => Promise<T>, reservationToken?: string): Promise<T> {
     if (!this.enabled) throw new ConflictException('本地浏览器未启用，请在运行 MatrixArk 的电脑上启用本地模式');
-    if (this.operating) throw new ConflictException('浏览器操作正在进行，请稍后重试');
+    if (this.operating || (this.reservation && this.reservation.token !== reservationToken)) {
+      throw new BrowserBusyException('浏览器操作正在进行，请稍后重试');
+    }
     this.operating = true;
     try { await this.releasing; return await run(); } finally { this.operating = false; }
   }
@@ -160,14 +179,14 @@ export class LocalBrowserProfiles {
         if ((probeError as NodeJS.ErrnoException).code === 'ESRCH' && await readFile(path, 'utf8') === previous) {
           const recoveryPath = join(this.options.root, 'recovery.lock');
           const recovery = await open(recoveryPath, 'wx', 0o600).catch(() => {
-            throw new ConflictException('正在恢复本地浏览器锁，请稍后重试');
+            throw new BrowserBusyException('正在恢复本地浏览器锁，请稍后重试');
           });
           try { if (await readFile(path, 'utf8') === previous) await unlink(path); }
           finally { await recovery.close(); await unlink(recoveryPath); }
           return this.acquireLock();
         }
       }
-      throw new ConflictException('本机已有浏览器会话正在使用，请先关闭它再打开其他账号');
+      throw new BrowserBusyException('本机已有浏览器会话正在使用，请先关闭它再打开其他账号');
     }
     return token;
   }
@@ -231,27 +250,32 @@ export class LocalBrowserProfiles {
   }
 
   async open(workspaceId: string, accountId: string | null, expectedUid: string | null, id?: string,
-    options?: { switchAccount?: boolean }) {
+    options?: { switchAccount?: boolean; reservationToken?: string }) {
     return this.operation(async () => {
+      if (options?.reservationToken && (!this.reservation || this.reservation.token !== options.reservationToken
+        || this.reservation.workspaceId !== workspaceId || this.reservation.accountId !== accountId)) {
+        throw new ConflictException('浏览器执行预约已失效或与发布账号不一致');
+      }
       if (this.active) {
         if (options?.switchAccount && this.active.workspaceId === workspaceId) {
           const previous = this.active;
           await previous.context.close().catch(() => undefined);
           await this.release(previous);
         } else {
-          throw new ConflictException('本机已有浏览器会话正在使用，请先关闭它再打开其他账号');
+          throw new BrowserBusyException('本机已有浏览器会话正在使用，请先关闭它再打开其他账号');
         }
       }
-      return this.openInner(workspaceId, accountId, expectedUid, id);
-    });
+      return this.openInner(workspaceId, accountId, expectedUid, id, options?.reservationToken);
+    }, options?.reservationToken);
   }
 
-  private async openInner(workspaceId: string, accountId: string | null, expectedUid: string | null, id?: string) {
+  private async openInner(workspaceId: string, accountId: string | null, expectedUid: string | null, id?: string, reservationToken?: string) {
     const session: LocalBrowserSession = id ? await this.get(workspaceId, id) : {
       id: randomUUID(), accountId, expectedUid, verifiedUid: null, status: 'unverified', lastCheckedAt: null,
     };
     await this.directory(workspaceId, undefined, true);
-    const token = await this.acquireLock();
+    const token = reservationToken ?? await this.acquireLock();
+    if (reservationToken) this.reservation = undefined;
     let context: BrowserContext | undefined;
     let active: ActiveBrowser | undefined;
     try {
@@ -275,7 +299,17 @@ export class LocalBrowserProfiles {
       if (active) await this.release(active);
       else await this.releaseLock(token);
       if (error instanceof ConflictException) throw error;
-      throw new BadGatewayException('无法打开 B 站登录浏览器，请确认本机已安装所选 Edge / Chrome，并检查网络后重试');
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`${context ? '加载 B 站登录页' : '启动本地浏览器'}失败：${reason.split('\n')[0]}`);
+      if (context) throw new BadGatewayException('浏览器已启动，但 B 站登录页加载失败，请检查网络与代理后重试');
+      const browser = this.options.channel === 'msedge' ? 'Edge' : 'Chrome';
+      if (/executable.*doesn.t exist|distribution.*not found|browser.*not installed/iu.test(reason)) {
+        throw new BadGatewayException(`未找到本机 ${browser} 浏览器，请安装后重试，或修改 LOCAL_BROWSER_CHANNEL 选择已安装的浏览器`);
+      }
+      if ((error instanceof Error && error.name === 'TimeoutError') || /timeout.*exceeded/iu.test(reason)) {
+        throw new BadGatewayException(`${browser} 浏览器启动超时，请关闭该账号的遗留浏览器窗口，并确认 API 和 Worker 从本机桌面终端运行后重试`);
+      }
+      throw new BadGatewayException(`无法启动本地 ${browser} 浏览器，请检查服务的桌面运行权限和账号 Profile 是否被占用`);
     }
   }
 
@@ -482,6 +516,11 @@ export class LocalBrowserProfiles {
     if (active) {
       await active.context.close().catch(() => undefined);
       await this.release(active);
+    }
+    if (this.reservation) {
+      const reservation = this.reservation;
+      this.reservation = undefined;
+      await this.releaseLock(reservation.token);
     }
     await this.releasing;
   }

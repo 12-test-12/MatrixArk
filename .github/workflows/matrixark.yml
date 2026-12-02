@@ -95,7 +95,9 @@ jobs:
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: pnpm db:generate && pnpm build && pnpm typecheck && pnpm test
       - run: node --test infra/ci/deployment.test.mjs
-      - run: node --test apps/api/test/auth-security.test.mjs apps/api/test/task-assignment.test.mjs apps/api/test/publish-modes.test.mjs apps/api/test/bilibili-oauth.test.mjs apps/api/test/local-browser.test.mjs apps/api/test/bilibili-qr.test.mjs apps/api/test/platform-policies.test.mjs apps/api/test/worker-concurrency.test.mjs apps/api/test/automation-policy.test.mjs apps/api/test/browser-auto.test.mjs
+      - run: node --test apps/api/test/worker-process-lock.test.mjs
+      - run: node --test apps/api/test/browser-queue.test.mjs
+      - run: node --test apps/api/test/auth-security.test.mjs apps/api/test/task-assignment.test.mjs apps/api/test/publish-modes.test.mjs apps/api/test/bilibili-oauth.test.mjs apps/api/test/local-browser.test.mjs apps/api/test/bilibili-qr.test.mjs apps/api/test/platform-policies.test.mjs apps/api/test/worker-concurrency.test.mjs apps/api/test/automation-policy.test.mjs apps/api/test/browser-auto.test.mjs apps/api/test/content-assets.test.mjs
 
       - run: node --test apps/api/test/platform-readiness.test.mjs
       - run: node --test apps/api/test/account-identity.test.mjs apps/api/test/browser-status.test.mjs apps/api/test/browser-receipts.test.mjs apps/api/test/automation-runtime.test.mjs apps/api/test/topic-ai-status.test.mjs apps/api/test/prisma-client-state.test.mjs

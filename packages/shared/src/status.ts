@@ -22,6 +22,8 @@ export const TASK_STATUSES = [
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export const BROWSER_WAIT_MESSAGE = '等待本机浏览器空闲，释放后将自动继续';
+
 export const TERMINAL_STATUSES: readonly TaskStatus[] = ['published', 'canceled'];
 
 /** 已经交给人、或已经提交到平台的状态：此时改稿不能再走「重新排期」了事 */
