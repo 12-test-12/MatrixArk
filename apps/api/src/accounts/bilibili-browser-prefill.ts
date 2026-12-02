@@ -6,6 +6,7 @@ export type BilibiliBrowserDraft = {
   tags: string[];
   summary?: string;
   imagePaths: string[];
+  coverImageIndex?: number;
   videoPath?: string;
 };
 
@@ -47,6 +48,8 @@ type LocatorLike = {
   innerText?(options?: { timeout?: number }): Promise<string>;
   isVisible?(): Promise<boolean>;
   getAttribute?(name: string): Promise<string | null>;
+  inputValue?(options?: { timeout?: number }): Promise<string>;
+  evaluate?(expression: string, argument?: unknown): Promise<unknown>;
 };
 
 type FrameLike = {
@@ -68,6 +71,9 @@ export type PrefillPageLike = {
   url?(): string;
   on?(event: 'response', handler: (response: ResponseLike) => void): unknown;
   off?(event: 'response', handler: (response: ResponseLike) => void): unknown;
+  waitForEvent?(event: 'filechooser', options: { timeout: number }): Promise<{
+    setFiles(files: string[], options?: { timeout?: number }): Promise<void>;
+  }>;
 };
 
 export const BILIBILI_VIDEO_UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame';
@@ -97,6 +103,9 @@ export function extractBilibiliPublishedWork(rawUrl: string): { detectedUrl: str
     const id = articleMatch[1];
     return { detectedUrl: `https://www.bilibili.com/read/cv${id}`, detectedId: id };
   }
+
+  const opusMatch = /^\/opus\/([1-9]\d{0,19})\/?$/u.exec(parsed.pathname);
+  if (opusMatch?.[1]) return { detectedUrl: `https://www.bilibili.com/opus/${opusMatch[1]}`, detectedId: `opus:${opusMatch[1]}` };
 
   const bvid = parsed.searchParams.get('bvid')?.trim();
   if (bvid && /^BV[0-9A-Za-z]{6,32}$/.test(bvid)) {
@@ -201,7 +210,7 @@ async function trySetFiles(roots: readonly FrameLike[], selectors: readonly stri
 const VIDEO_SUBMIT_SELECTORS = ['.submit-container .submit-add', 'span.submit-add',
   "button:has-text('立即投稿')", "div[role='button']:has-text('立即投稿')"] as const;
 const ARTICLE_PUBLISH_SELECTORS = ['.submit-container .submit-add', 'span.submit-add',
-  "button:has-text('发布')", "div[role='button']:has-text('发布')"] as const;
+  'button:text-is("发布")', 'div[role="button"]:text-is("发布")'] as const;
 const UPLOAD_STATUS_SELECTORS = ['.upload-queue .file-item .file-item-content-status-text',
   '.file-item-content-status-text', '.file-block-status-text'] as const;
 // 提交成功、页面校验失败、需要人工验证，三类文案互斥。
@@ -219,6 +228,97 @@ const VIDEO_DESC_SELECTORS = ['div[contenteditable="true"][data-placeholder*="�
 function topicSuffix(tags: readonly string[]): string {
   const clean = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 10);
   return clean.map((tag) => `#${tag}#`).join(' ');
+}
+
+// 使用编辑器事务写入段落；直接 fill(contenteditable) 会把换行塞进同一个文本节点。
+const writeArticle = `(element, text) => {
+  const editor = element.editor;
+  if (!editor?.commands?.setContent) return false;
+  return editor.commands.setContent({ type: 'doc', content: text.split('\\n').map(line => ({
+    type: 'paragraph', ...(line ? { content: [{ type: 'text', text: line }] } : {})
+  })) }, true);
+}`;
+const readArticle = `(element) => {
+  const editor = element.editor;
+  if (!editor?.getJSON) return null;
+  const doc = editor.getJSON(), images = [];
+  const textOf = node => node.type === 'text' ? node.text || '' : node.type === 'hardBreak' ? '\\n'
+    : (node.content || []).map(textOf).join('');
+  const walk = node => {
+    if (['image', 'enhancedImage'].includes(node.type)) images.push({
+      status: node.attrs?.status ?? 1, url: node.attrs?.['data-url'] || node.attrs?.src || ''
+    });
+    (node.content || []).forEach(walk);
+  };
+  walk(doc);
+  return { text: (doc.content || []).filter(node => node.type === 'paragraph').map(textOf).join('\\n').trim(), images };
+}`;
+type ArticleState = { text: string; images: { status: number; url: string }[] };
+const uploadedImage = (url: string) => {
+  try { const parsed = new URL(url); return ['http:', 'https:'].includes(parsed.protocol)
+    && parsed.hostname.endsWith('.hdslb.com') && parsed.pathname.startsWith('/bfs/'); } catch { return false; }
+};
+
+async function articleState(editor: LocatorLike): Promise<ArticleState | null> {
+  return editor.evaluate ? await editor.evaluate(readArticle) as ArticleState | null : null;
+}
+
+async function prepareArticleImages(page: PrefillPageLike, roots: FrameLike[], editor: LocatorLike,
+  draft: BilibiliBrowserDraft): Promise<string | null> {
+  try {
+    if (!page.waitForEvent || !editor.evaluate) return '投稿页不支持可靠的图片上传，请人工插入后核对';
+    for (let index = 0; index < draft.imagePaths.length; index++) {
+      await editor.evaluate('(element) => element.editor.commands.focus("end")');
+      const toolbar = await findClickable(roots, ['eva3-toolbar-image']);
+      if (!toolbar?.click) return '未找到正文图片上传工具，请人工处理';
+      // 必须先接住临时文件框；B 站选择文件后立即移除 input，不能靠固定 input 选择器。
+      const chooser = page.waitForEvent('filechooser', { timeout: 5_000 });
+      void chooser.catch(() => undefined);
+      await toolbar.click({ timeout: 3_000 });
+      await (await chooser).setFiles([draft.imagePaths[index]!], { timeout: 10_000 });
+      let ready = false;
+      for (let round = 0; round < 120; round++) {
+        const state = await articleState(editor);
+        if (!state || state.images.some(image => image.status === 2)) return `第 ${index + 1} 张正文图片上传失败，请人工核对`;
+        if (state.images.length === index + 1 && state.images.every(image => image.status === 1 && uploadedImage(image.url))) {
+          ready = true; break;
+        }
+        await page.waitForTimeout?.(500);
+      }
+      if (!ready) return `第 ${index + 1} 张正文图片上传未完成，已停止准备投稿`;
+    }
+    if (draft.coverImageIndex !== undefined) {
+      const toggle = await findClickable(roots, ['.form-item:has(.cover-video-tip) .vui_switch--switch']);
+      if (!toggle?.click || !toggle.getAttribute) return '未找到自定义封面设置，请人工核对';
+      if (await toggle.getAttribute('aria-checked') !== 'true') await toggle.click();
+      for (const selector of ['.select-cover .upload-button', 'text="正文内选择"',
+        `.select-img--item:nth-child(${draft.coverImageIndex + 1})`, 'button:text-is("下一步")', 'button:text-is("确定")']) {
+        const target = await findClickable(roots, [selector]);
+        if (!target?.click) return '封面选择或裁剪未完成，请人工核对';
+        await target.click({ timeout: 3_000 });
+      }
+      const cover = await findAttached(roots, ['.selected-cover img'], 10_000);
+      const src = await cover?.getAttribute?.('src');
+      if (!src || !uploadedImage(src.startsWith('//') ? `https:${src}` : src)) return '封面上传未完成，请人工核对';
+    }
+    return null;
+  } catch { return '正文图片或封面准备失败，未继续投稿，请检查浏览器中的提示'; }
+}
+
+async function verifyArticle(page: PrefillPageLike, draft: BilibiliBrowserDraft): Promise<string | null> {
+  const roots = rootsOf(page), editor = await findAttached(roots, ARTICLE_BODY_SELECTORS);
+  if (!editor) return null;
+  const state = await articleState(editor);
+  if (!state) return null;
+  const expected = [draft.body.trim(), topicSuffix(draft.tags)].filter(Boolean).join('\n\n').replace(/\r\n?/gu, '\n');
+  const title = await findAttached(roots, ARTICLE_TITLE_SELECTORS);
+  if (!title?.inputValue || await title.inputValue() !== draft.title.trim() || state.text !== expected) return null;
+  if (state.images.length !== draft.imagePaths.length
+    || !state.images.every(image => image.status === 1 && uploadedImage(image.url))) return null;
+  const cover = await findAttached(roots, ['.selected-cover img']);
+  const coverUrl = await cover?.getAttribute?.('src') ?? '';
+  if (draft.coverImageIndex !== undefined && !uploadedImage(coverUrl.startsWith('//') ? `https:${coverUrl}` : coverUrl)) return null;
+  return JSON.stringify({ images: state.images.map(image => image.url), coverUrl });
 }
 
 /**
@@ -283,8 +383,9 @@ export async function prefillBilibiliDraft(page: PrefillPageLike, draft: Bilibil
       manualSteps.push('请手动粘贴视频简介');
     }
 
-    if (draft.imagePaths[0]) {
-      if (await trySetFiles(roots, ['input[type="file"][accept*="image"]'], draft.imagePaths[0])) {
+    const videoCover = draft.imagePaths[draft.coverImageIndex ?? 0];
+    if (videoCover) {
+      if (await trySetFiles(roots, ['input[type="file"][accept*="image"]'], videoCover)) {
         filled.push('视频封面');
       } else {
         manualSteps.push('请手动上传视频封面图片');
@@ -306,8 +407,13 @@ export async function prefillBilibiliDraft(page: PrefillPageLike, draft: Bilibil
 
   // 新版专栏编辑器取消了独立的标签输入框，标签在正文里以 #话题# 的形式输入，平台会自动转成话题链接。
   const topics = topicSuffix(draft.tags);
-  const body = [draft.body.trim(), topics].filter(Boolean).join('\n\n');
-  const bodyFilled = await tryFill(roots, ARTICLE_BODY_SELECTORS, body, 3_000);
+  const body = [draft.body.trim(), topics].filter(Boolean).join('\n\n').replace(/\r\n?/gu, '\n');
+  const editor = await findAttached(roots, ARTICLE_BODY_SELECTORS);
+  let bodyFilled = false;
+  if (editor?.evaluate) {
+    try { bodyFilled = await editor.evaluate(writeArticle, body) === true; } catch { /* 旧编辑器保留纯文字回退。 */ }
+  }
+  if (!bodyFilled) bodyFilled = await tryFill(roots, ARTICLE_BODY_SELECTORS, body, 3_000);
   if (bodyFilled) {
     filled.push('专栏正文');
     if (topics) filled.push('专栏话题标签（正文内 #话题#）');
@@ -321,10 +427,15 @@ export async function prefillBilibiliDraft(page: PrefillPageLike, draft: Bilibil
   }
 
   if (draft.imagePaths.length > 0) {
-    manualSteps.push('专栏正文图片需在编辑器内插入：请从下方交接包下载图片后，在正文对应位置上传或粘贴');
+    const failure = bodyFilled && editor ? await prepareArticleImages(page, roots, editor, draft) : '正文未准备好，未上传图片';
+    if (failure) manualSteps.push(failure);
+    else {
+      filled.push(`专栏正文图片（${draft.imagePaths.length} 张，按已审顺序）`);
+      if (draft.coverImageIndex !== undefined) filled.push('专栏封面（平台默认裁剪）');
+    }
   }
 
-  if (options.submitHint !== false) manualSteps.push('请在浏览器中核对专栏分类与排版、处理可能出现的安全验证后，手动点击「发布」');
+  if (options.submitHint !== false) manualSteps.push('请在浏览器中核对图文排版与发布设置、处理可能出现的安全验证后，手动点击「发布」');
   return { targetUrl, filled, manualSteps };
 }
 
@@ -394,6 +505,10 @@ export async function publishBilibiliDraft(page: PrefillPageLike, draft: Bilibil
   const prefill = await prefillBilibiliDraft(page, draft, { submitHint: false });
   if (typeof page.locator !== 'function') return { status: 'failed', message: '投稿页无法操作，请人工发布' };
   if (prefill.manualSteps.length) return { status: 'failed', message: `投稿内容未填完整，未提交：${prefill.manualSteps.join('；')}` };
+  const preparedArticle = draft.kind === 'article' ? await verifyArticle(page, draft) : null;
+  if (draft.kind === 'article' && !preparedArticle) {
+    return { status: 'failed', message: '投稿页标题、正文或图片与已审版本不一致，未提交，请人工核对' };
+  }
 
   if (draft.kind === 'video' && draft.videoPath) {
     const uploadError = await waitForUploadDone(page, options.timeoutMs ?? 15 * 60_000);
@@ -406,20 +521,23 @@ export async function publishBilibiliDraft(page: PrefillPageLike, draft: Bilibil
     const url = new URL(raw.url());
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.bilibili.com')) return;
     const endpoint = draft.kind === 'video' ? /^\/x\/vu\/web\/add(?:\/v\d+)?\/?$/u
-      : /^\/x\/article\/creative\/article\/submit\/?$/u;
+      : /^\/x\/(?:article\/creative\/article\/submit|dynamic\/feed\/create\/opus)\/?$/u;
     if (!endpoint.test(url.pathname) || raw.request().method().toUpperCase() !== 'POST') return;
     void raw.json().then((payload) => {
       if (!payload || typeof payload !== 'object') return;
       const body = payload as Record<string, unknown>;
       const data = body.data && typeof body.data === 'object' ? body.data as Record<string, unknown> : {};
+      const opus = String(data.dyn_id_str ?? data.dyn_id ?? '');
+      const opusId = draft.kind === 'article' && url.pathname.endsWith('/create/opus')
+        && typeof (data.dyn_id_str ?? data.dyn_id) === 'string' && /^[1-9]\d{0,19}$/u.test(opus) ? opus : undefined;
       const bvid = typeof data.bvid === 'string' && /^BV[0-9A-Za-z]{6,32}$/.test(data.bvid) ? data.bvid : undefined;
       const numericId = String(draft.kind === 'video' ? data.aid ?? data.id ?? '' : data.cvid ?? data.id ?? '');
       const id = bvid ?? (/^[1-9]\d{0,19}$/u.test(numericId) ? numericId : undefined);
       response = {
         code: typeof body.code === 'number' ? body.code : -1,
         message: typeof body.message === 'string' ? body.message : `code=${String(body.code)}`,
-        remoteId: id,
-        remoteUrl: bvid ? `https://www.bilibili.com/video/${bvid}`
+        remoteId: opusId ? `opus:${opusId}` : id,
+        remoteUrl: opusId ? `https://www.bilibili.com/opus/${opusId}` : bvid ? `https://www.bilibili.com/video/${bvid}`
           : id ? draft.kind === 'video' ? `https://www.bilibili.com/video/av${id}` : `https://www.bilibili.com/read/cv${id}` : undefined,
       };
     }).catch(() => undefined);
@@ -440,6 +558,9 @@ export async function publishBilibiliDraft(page: PrefillPageLike, draft: Bilibil
     if (formBefore) return { status: 'failed', message: `投稿页校验未通过，未提交：${formBefore}` };
     if (options.beforeSubmit && !(await options.beforeSubmit())) {
       return { status: 'failed', message: '领取已失效，未继续提交' };
+    }
+    if (draft.kind === 'article' && await verifyArticle(page, draft) !== preparedArticle) {
+      return { status: 'failed', message: '点击前图文内容发生变化，未提交，请人工核对' };
     }
     try { await button.click({ timeout: 5_000 }); }
     catch { return { status: 'unknown', message: '点击投稿时中断，请到创作中心核对是否已生成稿件' }; }

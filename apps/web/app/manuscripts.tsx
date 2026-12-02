@@ -425,8 +425,8 @@ function Schedule({ scope, variants, currentVariants, accounts, onSchedule, open
               </details>
               {modes[account.id] && !optionFor(account)?.modes.some((item) => item.mode === modes[account.id] && item.available)
                 && <p className="muted small" role="status">当前选择的方式不可用，请查看原因并重新选择。</p>}
-              {modeFor(account) === 'local_browser' && <p className="muted small">先生成已审交接包，再从任务打开对应账号浏览器；完成投稿后手动回填结果。</p>}
-              {modeFor(account) === 'browser_auto' && <p className="muted small">适用于人工审核通过的自有作品。到点后在本机已登录的浏览器里自动填写并点击投稿；提交成功不代表已发布，后续审核状态需到平台核对并手动确认。提交前触发安全验证会转人工处理；开启飞书提醒后推送提交、失败或待核实结果。</p>}
+              {modeFor(account) === 'local_browser' && <p className="muted small">只准备图文，不会自动点击发布。从任务打开对应账号浏览器，检查后手动发布并回填；需要自动提交时请选择“浏览器自动投稿”。</p>}
+              {modeFor(account) === 'browser_auto' && <p className="muted small">适用于人工审核通过的自有作品。到点自动填写、上传图片并点击投稿。专栏保留正文段落，图片按已审顺序排在正文之后，封面使用平台默认裁剪；提交前会核对内容是否完整。受理后自动核对平台状态，受理不等于已发表。验证码转人工处理，结果不明时不会重复投稿；开启飞书提醒后推送处理结果。</p>}
             </li>;
             })}
           </ul>}

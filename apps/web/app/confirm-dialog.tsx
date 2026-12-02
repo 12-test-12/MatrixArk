@@ -6,6 +6,7 @@ import {
   askConfirm, pendingConfirms, removeConfirm, resolveConfirm, subscribeConfirms,
   type QueuedConfirm,
 } from './confirm-queue';
+import { setConfirmOpen } from './toast';
 
 export { askConfirm };
 
@@ -56,6 +57,11 @@ export function ConfirmViewport() {
   const descId = useId();
 
   useEffect(() => subscribeConfirms(setItems), []);
+
+  // 全局反馈总线：有确认框时隐藏 toast 并让新消息排队，关闭后回放，保证同一时刻一个全局焦点。
+  useEffect(() => {
+    setConfirmOpen(items.length > 0);
+  }, [items.length]);
 
   const closeAnimated = useCallback(async (confirmed: boolean) => {
     const dialog = dialogRef.current;

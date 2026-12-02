@@ -202,6 +202,7 @@ model Workspace {
   topicChanges           TopicChange[]
   topicSources           TopicSource[]
   topicAiSetting         TopicAiSetting?
+  topicAiPrompts         TopicAiPrompt[]
   matrixGroups           MatrixGroup[]
   accountRiskEvents      AccountRiskEvent[]
   bilibiliQrTickets      BilibiliQrTicket[]
@@ -255,6 +256,21 @@ model TopicAiSetting {
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+}
+
+// 每个工作室的自定义任务提示词库：一次分析任务一行，用户可自行增删改。
+model TopicAiPrompt {
+  id          String   @id @default(uuid())
+  workspaceId String
+  label       String
+  prompt      String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  @@unique([workspaceId, label])
+  @@index([workspaceId])
 }
 
 model TopicSource {

@@ -356,6 +356,9 @@ test('video upload only reports success once the metadata form actually appears'
 });
 
 test('extractBilibiliPublishedWork parses canonical video and article URLs and ignores editor URLs', () => {
+  assert.deepEqual(extractBilibiliPublishedWork('https://www.bilibili.com/opus/1270000000000000001?from=creator'), {
+    detectedUrl: 'https://www.bilibili.com/opus/1270000000000000001', detectedId: 'opus:1270000000000000001',
+  });
   assert.deepEqual(extractBilibiliPublishedWork('https://www.bilibili.com/video/BV1xx411c7mD/?spm_id_from=333'), {
     detectedUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
     detectedId: 'BV1xx411c7mD',

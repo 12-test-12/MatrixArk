@@ -88,7 +88,10 @@ export type TopicAiStatus = {
   model: string | null;
   endpoint?: string | null;
   isLocal?: boolean;
+  configurationError?: string;
 };
+
+export type TopicAiPromptRow = { id: string; label: string; prompt: string };
 
 type Analysis = {
   relevance: keyof typeof relevance;
@@ -101,8 +104,8 @@ type Analysis = {
 type SavedAnalysis = { id: string; goal: string; model: string; createdAt: string; analysis: Analysis };
 type Response = ({ ok: true } & SavedAnalysis) | { ok: false; message: string };
 
-export function useTopicAiAnalysis(path: string | null, goal: string, model: string | null) {
-  const key = path && goal && model ? JSON.stringify([path, goal, model]) : null;
+export function useTopicAiAnalysis(path: string | null, goal: string, model: string | null, taskLabel?: string) {
+  const key = path && goal && model ? JSON.stringify([path, goal, model, taskLabel ?? '']) : null;
   const { data: history, error: historyError, refresh } = useResource<SavedAnalysis[]>(path ? path + '/analyses' : null, 6000);
   const [records, setRecords] = useState<Record<string, Response>>({});
   const [running, setRunning] = useState(false);
@@ -113,7 +116,7 @@ export function useTopicAiAnalysis(path: string | null, goal: string, model: str
     const timer = window.setTimeout(async () => {
       setRunning(true);
       try {
-        const result = await post<Response>(path + '/analyze', { goal });
+        const result = await post<Response>(path + '/analyze', { goal, taskLabel: taskLabel || undefined });
         setRecords((current) => ({ ...current, [key]: result }));
         if (result.ok) refresh();
       } catch (error) {
@@ -123,7 +126,7 @@ export function useTopicAiAnalysis(path: string | null, goal: string, model: str
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [goal, key, path, response, running, refresh]);
+  }, [goal, key, path, response, running, refresh, taskLabel]);
 
   return { history, historyError, response, pending: Boolean(key && !response), retry: () => {
     if (!key) return;
@@ -292,9 +295,12 @@ export function TopicAiSettings({ path, settings, refresh, error }: {
 
 export function TopicAiGoal({
   settings, goal, activeGoal, setGoal, start, pause, canConfigure = false, onConfigure,
+  tasks, activeTask, onSelectTask, onManage,
 }: {
   settings?: TopicAiStatus; goal: string; activeGoal: string; setGoal: (goal: string) => void;
   start: () => void; pause: () => void; canConfigure?: boolean; onConfigure?: () => void;
+  tasks?: readonly TopicAiPromptRow[]; activeTask?: string;
+  onSelectTask?: (label: string | null) => void; onManage?: () => void;
 }) {
   const hint = useId();
   if (!settings?.provider) {
@@ -310,6 +316,14 @@ export function TopicAiGoal({
         items={quickPrompts}
         activeValue={goal}
         onSelect={(prompt) => setGoal(prompt)}
+        tasks={tasks}
+        activeTask={activeTask}
+        onSelectTask={(label) => {
+          if (label === null || label === activeTask) { setGoal(activeGoal || ''); onSelectTask?.(null); return; }
+          const task = tasks?.find((item) => item.label === label);
+          if (task) { setGoal(task.prompt); onSelectTask?.(label); }
+        }}
+        onManage={onManage}
       />
       <AiSender
         value={goal}

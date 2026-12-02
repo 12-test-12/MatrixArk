@@ -107,7 +107,8 @@ export class AutomationService {
       try {
         await this.requireOwner(tx, plan.workspaceId, plan.enabledById ?? plan.createdById);
         await this.requireInputs(tx, plan.workspaceId, plan);
-      } catch {
+      } catch (error) {
+        if (!(error instanceof ConflictException || error instanceof ForbiddenException)) throw error;
         await tx.automationPlan.update({ where: { id: plan.id }, data: { enabled: false } });
         return;
       }
@@ -159,7 +160,8 @@ export class AutomationService {
         const snapshot = snapshotSchema.parse(run.policySnapshot);
         await this.requireOwner(tx, plan.workspaceId, snapshot.enabledById);
         await this.requireInputs(tx, plan.workspaceId, plan);
-      } catch {
+      } catch (error) {
+        if (!(error instanceof ConflictException || error instanceof ForbiddenException || error instanceof z.ZodError)) throw error;
         await tx.automationRun.update({ where: { id: run.id }, data: { status: 'blocked', leaseId: null, leaseUntil: null, lastError: '启用人权限、采集来源或账号已不可用，请核对计划后重试' } });
         return;
       }

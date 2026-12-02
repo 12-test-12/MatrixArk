@@ -10,6 +10,36 @@ import { LocalBrowserProfiles } from '../dist/accounts/local-browser-profiles.js
 
 const article = { taskId: 'article', remoteId: '123', kind: 'article' };
 const video = { taskId: 'video', remoteId: 'BV1xx411c7mD', kind: 'video' };
+
+test('新版图文按精确 opus ID 核对创作列表和匿名详情，私密/错误账号/定时稿不误报发表', async () => {
+  const id = '1270000000000000001', target = { taskId: 'opus', kind: 'article', remoteId: `opus:${id}` };
+  for (const patch of [{}, { group: 1 }, { group: 3 }, { timer: '1' }, { uid: '222' },
+    { visible: false }, { publicUid: '222' }, { publicId: '1270000000000000002' }, { pubTs: 9999999999 },
+    { pubTs: 'invalid' }, { pubTs: -1 }, { duplicate: true }]) {
+    const calls = [];
+    const request = { get: async (url, options) => {
+      calls.push({ url, ...options });
+      const row = { dyn_id: id, uid: patch.uid ?? '111', filter_group: {
+        filter_type: patch.group ?? 2, timing_waiting_pub: patch.timer ?? '0', reason: '审核未通过',
+      } };
+      const data = url.includes('creationlist') ? { items: patch.duplicate ? [row, row] : [row], has_more: false } : {
+        item: { id_str: patch.publicId ?? id, visible: patch.visible ?? true,
+          modules: { module_author: { mid: patch.publicUid ?? '111', pub_ts: patch.pubTs ?? '1700000000' } } },
+      };
+      return { ok: () => true, json: async () => ({ code: 0, data }), dispose: async () => {} };
+    } };
+    const [result] = await readBilibiliPublicationStatuses(request, '111', [target]);
+    if (!Object.keys(patch).length) {
+      assert.equal(result.receipt.status, 'published');
+      assert.equal(result.receipt.remoteUrl, `https://www.bilibili.com/opus/${id}`);
+      assert.equal(calls[1].headers.cookie, '', '公开详情不带作者登录 Cookie');
+    } else if (patch.group === 1 || patch.timer) {
+      assert.equal(result.receipt.status, 'under_review'); assert.equal(calls.length, 1);
+    } else if (patch.group === 3) {
+      assert.equal(result.receipt.status, 'failed'); assert.equal(result.receipt.remoteId, target.remoteId);
+    } else assert.equal(result.receipt, undefined, JSON.stringify(patch));
+  }
+});
 function fixture({ kind = 'article', group = 2, row, detail, invalid = false } = {}) {
   const calls = [];
   let disposed = 0;
