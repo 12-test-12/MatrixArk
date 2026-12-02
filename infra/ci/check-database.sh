@@ -118,4 +118,4 @@ done
 
 # CI builds the API first; local checks can reuse matching generated clients without replacing an in-use Windows DLL.
 STORAGE_LOCAL_DIR="$cluster/storage" PUBLIC_BASE_URL=http://127.0.0.1 SANDBOX_CHANNEL=false STORAGE_DRIVER=local \
-  node --test --test-concurrency=1 apps/api/test/platform-policies.test.mjs apps/api/test/variant-snapshot.test.mjs apps/api/test/manual-handoff.test.mjs apps/api/test/worker-fairness.test.mjs apps/api/test/automation.test.mjs apps/api/test/browser-auto-db.test.mjs
+  node --test --test-concurrency=1 apps/api/test/platform-policies.test.mjs apps/api/test/variant-snapshot.test.mjs apps/api/test/manual-handoff.test.mjs apps/api/test/worker-fairness.test.mjs apps/api/test/automation.test.mjs apps/api/test/browser-auto-db.test.mjs apps/api/test/account-identity-db.test.mjs

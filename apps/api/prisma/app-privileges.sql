@@ -21,7 +21,7 @@ BEGIN
     public."Asset", public."Variant", public."Approval", public."ChannelAccount", public."PublishTask",
     public."PublishResult", public."NotificationSetting", public."NotificationDelivery", public."PlatformAppSetting",
     public."PublicationMetrics", public."AccountRiskEvent", public."WorkerHeartbeat",
-    public."AutomationPlan", public."AutomationRun" TO matrixark_app;
+    public."AutomationPlan", public."AutomationRun", public."AccountIdentityBinding", public."PublicationSlot" TO matrixark_app;
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public."Session", public."Membership", public."OAuthState",
     public."MatrixGroup"
     TO matrixark_app;

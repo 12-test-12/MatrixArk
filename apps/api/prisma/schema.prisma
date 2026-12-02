@@ -164,6 +164,8 @@ model User {
   resolvedRiskEvents   AccountRiskEvent[]    @relation("RiskEventResolver")
   bilibiliQrTickets    BilibiliQrTicket[]
   automationPlans      AutomationPlan[]
+  verifiedAccountIdentities AccountIdentityBinding[] @relation("IdentityVerifier")
+  revokedAccountIdentities AccountIdentityBinding[] @relation("IdentityRevoker")
 }
 
 model Session {
@@ -204,6 +206,8 @@ model Workspace {
   accountRiskEvents      AccountRiskEvent[]
   bilibiliQrTickets      BilibiliQrTicket[]
   automationPlans        AutomationPlan[]
+  accountIdentities      AccountIdentityBinding[]
+  publicationSlots       PublicationSlot[]
 }
 
 model Membership {
@@ -420,8 +424,10 @@ model Variant {
   tasks      PublishTask[]
   assets     VariantAsset[]
   rejections VariantRejection[]
+  publicationSlots PublicationSlot[]
 
   @@unique([manuscriptId, platform, version])
+  @@unique([workspaceId, platform, id])
   @@index([workspaceId, manuscriptId])
   @@index([workspaceId, manuscriptId, platform, version(sort: Desc)], map: "Variant_current_idx")
 }
@@ -449,6 +455,7 @@ model ChannelAccount {
   displayName           String
   operator              String?
   externalId            String?
+  identityIssuer        String @default("")
   credentials           Json?
   createdAt             DateTime    @default(now()) @db.Timestamptz(3)
   authStatus            AuthStatus  @default(pending)
@@ -496,11 +503,58 @@ model ChannelAccount {
   tasks         PublishTask[]
   oauthStates   OAuthState[]
   riskEvents    AccountRiskEvent[]
+  identityBindings AccountIdentityBinding[]
 
   @@unique([workspaceId, id])
+  @@unique([workspaceId, platform, id])
   @@index([workspaceId, groupId])
   @@index([workspaceId, riskStatus])
   @@index([workspaceId, platform, egressIp])
+}
+
+model AccountIdentityBinding {
+  id             String @id @default(uuid())
+  workspaceId    String
+  platform       Platform
+  accountId      String
+  identityKey    String @db.Char(64)
+  subjectType    String
+  issuer         String
+  subject        String
+  source         String
+  evidenceDigest String @db.Char(64)
+  verifiedAt     DateTime @default(now()) @db.Timestamptz(3)
+  verifiedById   String
+  revokedAt      DateTime? @db.Timestamptz(3)
+  revokedById    String?
+  revokeReason   String?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  account ChannelAccount @relation(fields: [workspaceId, platform, accountId], references: [workspaceId, platform, id], onDelete: Restrict, onUpdate: NoAction)
+  verifiedBy User @relation("IdentityVerifier", fields: [verifiedById], references: [id], onDelete: Restrict)
+  revokedBy User? @relation("IdentityRevoker", fields: [revokedById], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, accountId, verifiedAt(sort: Desc)])
+  @@index([workspaceId, platform, identityKey])
+}
+
+model PublicationSlot {
+  workspaceId  String
+  platform     Platform
+  identityKey  String @db.Char(64)
+  variantId    String
+  taskId       String?
+  blockedReason String?
+  resolvedTaskIds String[] @default([])
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  variant Variant @relation(fields: [workspaceId, platform, variantId], references: [workspaceId, platform, id], onDelete: Restrict, onUpdate: NoAction)
+  task PublishTask? @relation(fields: [workspaceId, variantId, identityKey, taskId], references: [workspaceId, variantId, publicationIdentityKey, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([workspaceId, platform, identityKey, variantId])
+  @@index([taskId])
 }
 
 model MatrixGroup {
@@ -583,6 +637,7 @@ model PublishTask {
   canceledById       String?
   cancelReason       String?
   requiresHumanPublish Boolean @default(false)
+  publicationIdentityKey String? @db.Char(64)
 
   workspace              Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   variant                Variant                @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -596,8 +651,11 @@ model PublishTask {
   assets                 Asset[]
   events                 TaskEvent[]
   notificationDeliveries NotificationDelivery[]
+  publicationSlots PublicationSlot[]
 
   @@unique([accountId, variantId])
+  @@unique([workspaceId, variantId, publicationIdentityKey, id], map: "PublishTask_identity_slot_key")
+  @@index([workspaceId, publicationIdentityKey, variantId])
   @@index([status, scheduledAt])
   @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)], map: "PublishTask_workspace_cursor_idx")
   @@index([workspaceId, status, createdAt(sort: Desc), id(sort: Desc)], map: "PublishTask_workspace_status_idx")

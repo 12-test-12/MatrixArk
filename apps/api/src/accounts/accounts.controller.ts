@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   ConflictException,
+  ForbiddenException,
   Delete,
   Get,
   Header,
@@ -43,6 +44,7 @@ import {
 import { encryptPlatformSecret, readPlatformApp, workspacePlatformApp } from './platform-app';
 import { extractBilibiliUid, parseProfileInput, resolveAccountProfileUrl } from './publish-account';
 import { derivePlatformUid, resolveAccountCapabilities } from './account-capabilities';
+import { accountPublicationIdentity, resolveIdentityConflict, revokeAccountIdentity } from './account-identity';
 import { XiaohongshuIdentityService } from './xiaohongshu-identity.service';
 
 const updateAccountSchema = z.object({
@@ -98,6 +100,42 @@ export class AccountsController {
     private readonly risks: AccountRiskService,
     private readonly onboarding: AccountOnboardingService,
   ) {}
+
+  @Get(':id/identity')
+  @Header('Cache-Control', 'no-store')
+  async identity(@Param('workspaceId') workspaceId: string, @Param('id') id: string, @CurrentMembership() membership: { role: Role }) {
+    assertCan(membership.role, 'account:manage');
+    const account = await this.prisma.channelAccount.findFirst({ where: { id, workspaceId }, select: { id: true, workspaceId: true, platform: true } });
+    if (!account) throw new NotFoundException('账号不存在');
+    const identity = await accountPublicationIdentity(this.prisma, account);
+    const conflicts = identity.binding ? await this.prisma.publicationSlot.findMany({ where: { workspaceId, platform: account.platform,
+      identityKey: identity.binding.identityKey, blockedReason: { not: null } }, select: { variantId: true, blockedReason: true } }) : [];
+    const conflictingTasks = conflicts.length && identity.binding ? await this.prisma.publishTask.findMany({ where: { workspaceId,
+      publicationIdentityKey: identity.binding.identityKey, variantId: { in: conflicts.map(slot => slot.variantId) } },
+      select: { id: true, variantId: true }, orderBy: { id: 'asc' } }) : [];
+    return { status: identity.binding ? 'verified' : identity.reason ? 'revoked' : 'unverified',
+      source: identity.binding?.source ?? null, verifiedAt: identity.binding?.verifiedAt ?? null,
+      crossProfileProtected: Boolean(identity.binding), reason: identity.reason,
+      conflicts: conflicts.map(slot => ({ ...slot, taskIds: conflictingTasks.filter(task => task.variantId === slot.variantId).map(task => task.id) })) };
+  }
+
+  @Post(':id/identity/revoke')
+  @HttpCode(200)
+  async revokeIdentity(@Param('workspaceId') workspaceId: string, @Param('id') id: string,
+    @CurrentMembership() membership: { role: Role }, @CurrentUser() user: SessionUser, @Body() body: unknown) {
+    assertCan(membership.role, 'account:manage');
+    const { reason } = parse(z.object({ reason: z.string().trim().min(1).max(500) }).strict(), body);
+    return this.prisma.$transaction(tx => revokeAccountIdentity(tx, workspaceId, id, user.id, reason));
+  }
+
+  @Post(':id/identity/resolve-conflict')
+  @HttpCode(200)
+  async resolveIdentity(@Param('workspaceId') workspaceId: string, @Param('id') id: string,
+    @CurrentMembership() membership: { role: Role }, @CurrentUser() user: SessionUser, @Body() body: unknown) {
+    if (membership.role !== 'owner') throw new ForbiddenException('仅负责人可以核对并解除身份历史冲突');
+    const input = parse(z.object({ variantId: z.string().min(1), taskId: z.string().min(1), reason: z.string().trim().min(1).max(500) }).strict(), body);
+    return this.prisma.$transaction(tx => resolveIdentityConflict(tx, workspaceId, id, user.id, input));
+  }
 
   @Get()
   @Header('Cache-Control', 'no-store')

@@ -7,6 +7,7 @@ import { config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { workspacePlatformApp } from './platform-app';
 import { encryptBilibiliCredentials } from './publish-account';
+import { recordVerifiedIdentity } from './account-identity';
 
 export async function bindBilibiliAccount(prisma: PrismaService, workspaceId: string, operatorId: string,
   { accessToken, expiresAt }: { accessToken: string; expiresAt: Date },
@@ -31,7 +32,9 @@ export async function bindBilibiliAccount(prisma: PrismaService, workspaceId: st
       if (setting?.secretCiphertext !== app.revision) throw new ConflictException('B 站应用凭据已更新，请重新连接账号。');
     }
     const scope = { workspaceId, platform: 'bilibili' as const, archivedAt: null };
-    const existing = await tx.channelAccount.findFirst({ where: { workspaceId, platform: 'bilibili', externalId: openid } });
+    const issuer = app?.appId ?? config.bilibili.clientId ?? '';
+    const existing = await tx.channelAccount.findFirst({ where: { workspaceId, platform: 'bilibili', externalId: openid,
+      identityIssuer: { in: [issuer, ''] } }, orderBy: { identityIssuer: 'desc' } });
     if (existing?.archivedAt) throw new ConflictException('该官方身份已有归档账号，请先恢复原账号');
     if (options.accountId && existing?.id !== options.accountId) {
       throw new ConflictException('无法证明本次 openid 与所选账号相同，请重新授权原官方身份或单独保存，不能直接合并 UID');
@@ -52,6 +55,7 @@ export async function bindBilibiliAccount(prisma: PrismaService, workspaceId: st
       ...encryptBilibiliCredentials({ id, workspaceId, externalId: openid }, accessToken, Boolean(app)),
       credentials: Prisma.DbNull, credentialsUpdatedAt: now, authStatus: 'active' as const,
       accessMethod: 'oauth' as const,
+      identityIssuer: issuer,
       authExpiresAt: expiresAt, authScope: scopes, authCheckedAt: now, authAuthorizedBy: operatorId,
     };
     if (existing) {
@@ -68,6 +72,9 @@ export async function bindBilibiliAccount(prisma: PrismaService, workspaceId: st
         data: { ...scope, ...authorization, id, displayName, externalId: openid, channelKind: 'official' },
       });
     }
+    await recordVerifiedIdentity(tx, { id, workspaceId, platform: 'bilibili' }, operatorId, {
+      subjectType: 'openid', issuer, subject: openid, source: 'bilibili_oauth',
+    });
     return id;
   });
 }

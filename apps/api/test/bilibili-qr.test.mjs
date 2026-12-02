@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { identityFixture } from './identity-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 import { describe, test } from 'node:test';
 
@@ -45,6 +46,7 @@ function createInMemoryPrisma(options = {}) {
   };
 
   const prisma = {
+    ...identityFixture(),
     _tickets: tickets,
     _accounts: accounts,
     _tasks: tasks,
@@ -154,13 +156,17 @@ function createInMemoryPrisma(options = {}) {
       },
     },
     publishTask: {
+      findMany: async () => [],
+      updateMany: async () => ({ count: 0 }),
       async findFirst({ where }) {
         return [...tasks.values()].find((task) => task.workspaceId === where.workspaceId && task.accountId === where.accountId) ?? null;
       },
     },
     async $transaction(fn) {
       const tx = {
-        $queryRaw: async () => [],
+        ...prisma,
+        membership: { findUnique: async () => ({ role: 'owner' }) },
+        $queryRaw: async () => [{ now: new Date() }],
         channelAccount: prisma.channelAccount,
         accountRiskEvent: prisma.accountRiskEvent,
         publishTask: prisma.publishTask,

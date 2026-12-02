@@ -98,6 +98,7 @@ jobs:
       - run: node --test apps/api/test/auth-security.test.mjs apps/api/test/task-assignment.test.mjs apps/api/test/publish-modes.test.mjs apps/api/test/bilibili-oauth.test.mjs apps/api/test/local-browser.test.mjs apps/api/test/bilibili-qr.test.mjs apps/api/test/platform-policies.test.mjs apps/api/test/worker-concurrency.test.mjs apps/api/test/automation-policy.test.mjs apps/api/test/browser-auto.test.mjs
 
       - run: node --test apps/api/test/platform-readiness.test.mjs
+      - run: node --test apps/api/test/account-identity.test.mjs
       - name: 安装关键流程回归浏览器
         run: pnpm --filter @matrixark/api exec playwright-core install --with-deps chromium
       - name: 浏览器关键流程回归（模拟 API，不访问真实平台）

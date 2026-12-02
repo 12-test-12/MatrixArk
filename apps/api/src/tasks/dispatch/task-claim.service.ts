@@ -1,9 +1,10 @@
 import { AdapterRegistry } from '@matrixark/adapters';
 import { assertTransition } from '@matrixark/shared';
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { type PublishTask } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { isUnverifiedBilibiliAccount } from '../../accounts/publish-account';
+import { accountPublicationIdentity, lockIdentityKeys, requirePublicationTask } from '../../accounts/account-identity';
 import { config } from '../../config';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -29,8 +30,11 @@ export class TaskClaimService {
     return this.prisma.$transaction(async (tx) => {
       if (!(await lockRow(tx, 'manuscript', workspaceId, manuscriptId))
         || !(await lockRow(tx, 'variant', workspaceId, variantId))
-        || !(await lockRow(tx, 'account', workspaceId, accountId))
-        || !(await lockRow(tx, 'task', workspaceId, id))) return false;
+        || !(await lockRow(tx, 'account', workspaceId, accountId))) return false;
+      const account = await tx.channelAccount.findUniqueOrThrow({ where: { id: accountId } });
+      const identity = await accountPublicationIdentity(tx, account);
+      if (identity.binding) await lockIdentityKeys(tx, [identity.binding]);
+      if (!(await lockRow(tx, 'task', workspaceId, id))) return false;
       const task = await tx.publishTask.findUniqueOrThrow({ where: { id }, include: { workspace: { select: { trialOwnerId: true } } } });
       const now = await databaseTime(tx);
       if (task.status !== 'scheduled' || task.scheduledAt > now || task.accountId !== accountId
@@ -41,7 +45,6 @@ export class TaskClaimService {
       }
 
       const variant = await tx.variant.findUniqueOrThrow({ where: { id: variantId }, include: publishableVariant });
-      const account = await tx.channelAccount.findUniqueOrThrow({ where: { id: accountId } });
       const trial = Boolean(task.workspace.trialOwnerId);
       const channel = this.platforms.channelFor(account, now, trial, task.selectedMode);
       if (task.executionChannel && channel && task.executionChannel !== channel) return false;
@@ -54,9 +57,14 @@ export class TaskClaimService {
       }, select: { id: true } })) return false;
       // 网页配置的应用凭据读不出来时先暂停，避免把待发任务直接烧成失败。
       let modeError: string | undefined;
+      try { task.publicationIdentityKey = await requirePublicationTask(tx, account, task); }
+      catch (error) {
+        if (!(error instanceof ConflictException)) throw error;
+        modeError = error.message;
+      }
       if (task.selectedMode) {
         try { await this.platforms.requireReady(tx, account, variant, now, trial, task.selectedMode, task.id); }
-        catch (error) { modeError = (error as Error).message; }
+        catch (error) { modeError ??= (error as Error).message; }
       }
       if ((task.requiresHumanPublish || variant.approval?.source === 'policy')
         && (channel !== 'manual' || isBrowserAutoClaim({ channel, task }))) {

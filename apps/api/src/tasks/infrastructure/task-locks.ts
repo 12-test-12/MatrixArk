@@ -24,10 +24,10 @@ export async function databaseTime(tx: Prisma.TransactionClient) {
   return row!.now;
 }
 
-export function hasLateAcceptance(db: Prisma.TransactionClient, id: string) {
+export function hasLateAcceptance(db: Prisma.TransactionClient, id: string | string[]) {
   return db.taskEvent.findFirst({
     where: {
-      taskId: id, kind: 'late_receipt', OR: [
+      taskId: typeof id === 'string' ? id : { in: id }, kind: 'late_receipt', OR: [
         ...['submitted', 'under_review', 'published'].map((state) => ({ details: { path: ['state'], equals: state } })),
         { details: { path: ['remoteId'], not: Prisma.AnyNull } },
       ]

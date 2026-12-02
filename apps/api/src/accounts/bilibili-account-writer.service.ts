@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { recordVerifiedIdentity } from './account-identity';
 import { PrismaService } from '../prisma/prisma.service';
 import { cleanTags, encryptAccountSecret } from './account-secrets';
 import { MatrixGroupsService } from './matrix-groups.service';
@@ -74,7 +75,7 @@ export class BilibiliAccountWriter {
       const existing = params.accountId
         ? await tx.channelAccount.findFirst({ where: { id: params.accountId, workspaceId, platform: 'bilibili' } })
         : await tx.channelAccount.findFirst({
-            where: { workspaceId, platform: 'bilibili', externalId: { in: [webId, manualId] } },
+            where: { workspaceId, platform: 'bilibili', identityIssuer: '', externalId: { in: [webId, manualId] } },
           });
       if (params.accountId && !existing) throw new NotFoundException('账号不存在');
       if (existing?.archivedAt) {
@@ -106,7 +107,7 @@ export class BilibiliAccountWriter {
         }
         if (params.accountId) {
           const duplicate = await tx.channelAccount.findFirst({
-            where: { workspaceId, platform: 'bilibili', id: { not: existing.id }, externalId: { in: [webId, manualId] } },
+            where: { workspaceId, platform: 'bilibili', identityIssuer: '', id: { not: existing.id }, externalId: { in: [webId, manualId] } },
           });
           if (duplicate) {
             throw new ConflictException(duplicate.archivedAt
@@ -160,6 +161,8 @@ export class BilibiliAccountWriter {
           },
         });
       }
+      await recordVerifiedIdentity(tx, { id, workspaceId, platform: 'bilibili' }, userId,
+        { subjectType: 'uid', issuer: 'bilibili-web', subject: params.mid, source: 'bilibili_nav' });
       return id;
     });
   }
