@@ -312,7 +312,11 @@ export class NotificationsService {
             ...(delivery.task.result?.remoteId ? [`作品号：${delivery.task.result.remoteId}`] : []),
             ...(delivery.task.result?.remoteUrl ? [`作品链接：${delivery.task.result.remoteUrl}`] : []),
             ...(delivery.task.result?.note ? [`说明：${delivery.task.result.note}`] : []),
-            '请在工作台打开「发布任务」核对平台审核结果；结果未确认时不要重新投稿。',
+            delivery.kind === 'publish_failed'
+              ? '本次投稿未提交到平台，请在工作台打开「发布任务」查看失败原因，处理后可重新安排或改用人工交接。'
+              : delivery.kind === 'publish_unknown'
+                ? '请在工作台打开「发布任务」并对照创作中心核对投稿记录；结果未确认时不要重新投稿。'
+                : '请在工作台打开「发布任务」核对平台审核结果；结果未确认时不要重新投稿。',
           ]
           : ['请在工作台打开「发布任务 → 待回填」查看并处理。']),
         ...(config.publicBaseUrl ? [config.publicBaseUrl] : [])].join('\n').replaceAll('<', '＜').replaceAll('>', '＞');

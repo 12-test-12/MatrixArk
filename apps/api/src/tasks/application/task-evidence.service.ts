@@ -18,19 +18,21 @@ export class TaskEvidenceService {
     @Optional() private readonly browser?: BilibiliBrowserService,
   ) { }
 
-  async openBrowser(workspaceId: string, id: string, userId: string, role: Role, options?: { switchAccount?: boolean }) {
+  async openBrowser(workspaceId: string, id: string, userId: string, role: Role, options?: { switchAccount?: boolean; draftUrl?: string }) {
     const task = await this.prisma.publishTask.findFirst({ where: { workspaceId, id } });
     if (!task) throw new NotFoundException('任务不存在');
     requireTaskExecutor(task, userId, role);
-    if (!['local_browser', 'browser_auto'].includes(task.selectedMode ?? '') || task.status !== 'handed_off') {
+    const reviewOnly = task.selectedMode === 'browser_auto' && ['unknown', 'failed', 'verified'].includes(task.status);
+    if (!['local_browser', 'browser_auto'].includes(task.selectedMode ?? '') || (task.status !== 'handed_off' && !reviewOnly)) {
       throw new ConflictException('仅待回填的浏览器辅助任务可以打开本地浏览器，请先核对原任务结果');
     }
-    await this.handoff(workspaceId, id, userId, role);
+    if (!reviewOnly) await this.handoff(workspaceId, id, userId, role);
+    if (options?.draftUrl && !reviewOnly) throw new ConflictException('仅待核实或失败的自动投稿任务可以绑定已有草稿');
     if (!this.browser) throw new ConflictException('本地浏览器服务不可用');
     const draft = await browserDraft(this.prisma, this.storage, workspaceId, task.variantId, task.id);
-    const opened = await this.browser.openPublishing(workspaceId, task.accountId, draft, options);
+    const opened = await this.browser.openPublishing(workspaceId, task.accountId, draft, { ...options, reviewOnly });
     const current = await this.prisma.publishTask.findUniqueOrThrow({ where: { id } });
-    if (current.assignmentVersion !== task.assignmentVersion || current.status !== 'handed_off') {
+    if (current.assignmentVersion !== task.assignmentVersion || current.status !== task.status) {
       await this.browser.closeTaskBrowser(workspaceId, id);
       throw new ConflictException('任务分工或发布状态已变化，浏览器已关闭，请刷新后处理');
     }
@@ -38,13 +40,18 @@ export class TaskEvidenceService {
   }
 
   async browserStatus(workspaceId: string, id: string, userId: string, role: Role) {
-    const task = await this.prisma.publishTask.findFirst({ where: { workspaceId, id }, select: { assigneeId: true } });
+    const task = await this.prisma.publishTask.findFirst({ where: { workspaceId, id }, select: { assigneeId: true, accountId: true } });
     if (!task) throw new NotFoundException('任务不存在');
     requireTaskExecutor(task, userId, role);
     if (!this.browser) {
       return { enabled: false, opened: false, activeForTask: false, sessionId: null, targetUrl: null, filled: [], manualSteps: [], capture: null };
     }
-    return this.browser.getTaskStatus(workspaceId, id);
+    const current = this.browser.getTaskStatus(workspaceId, id);
+    const saved = await this.browser.savedTaskStatus(workspaceId, id, task.accountId);
+    return { ...current, draftUrl: saved?.draftUrl ?? null, manualRequired: saved?.manualRequired ?? false,
+      managedByWorker: saved?.managedByWorker ?? false,
+      opened: current.opened || Boolean(saved?.opened),
+      manualSteps: current.manualSteps.length ? current.manualSteps : saved?.reason ? [saved.reason] : [] };
   }
 
   async closeBrowser(workspaceId: string, id: string, userId: string, role: Role) {

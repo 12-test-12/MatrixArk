@@ -17,6 +17,7 @@ test('隔离数据库：本人作品自动投稿、飞书结果和人工核对�
   const { TaskLeaseService } = await import('../dist/tasks/dispatch/task-lease.service.js');
   const { NotificationsService } = await import('../dist/notifications/notifications.service.js');
   const { AccountRiskService } = await import('../dist/accounts/account-risk.service.js');
+  const { BilibiliBrowserService } = await import('../dist/accounts/bilibili-browser.service.js');
   const app = await NestFactory.create(AppModule, { logger: ['error'] });
   t.after(() => app.close());
   app.setGlobalPrefix('api'); app.use(cookieParser()); await app.listen(0, '127.0.0.1');
@@ -89,7 +90,37 @@ test('隔离数据库：本人作品自动投稿、飞书结果和人工核对�
   await notifications.deliverDue();
   assert.match(sent.at(-1), /待核实/); assert.match(sent.at(-1), /勿重复投稿/);
   await dispatch.dispatchDue(); assert.equal(published, 2, 'unknown result is never automatically retried');
+  const browser = app.get(BilibiliBrowserService), openPublishing = browser.openPublishing;
+  let reviewOptions;
+  browser.openPublishing = async (_ws, _accountId, _draft, options) => {
+    reviewOptions = options; return { sessionId: session.id, message: '原稿核对，不预填或提交' };
+  };
+  try {
+    await call(`${scope}/tasks/${second.id}/browser`, { draftUrl: 'https://member.bilibili.com/platform/upload/text/new-edit?aid=123' }, 200);
+    assert.equal(reviewOptions.reviewOnly, true);
+    assert.match(reviewOptions.draftUrl, /aid=123$/);
+    assert.equal(published, 2, '人工打开核对入口不会调用发布执行器');
+    assert.equal((await db.publishTask.findUniqueOrThrow({ where: { id: second.id } })).status, 'unknown');
+  } finally { browser.openPublishing = openPublishing; }
   await call(`${scope}/tasks/${second.id}/verify`, { outcome: 'published', reason: '确认平台作品', remoteUrl: 'https://www.bilibili.com/read/cv23456' }, 200);
+
+  const retryTask = await schedule();
+  await dispatch.dispatchDue();
+  await call(`${scope}/tasks/${retryTask.id}/retry`, { scheduledAt: new Date(Date.now() + 60_000).toISOString() }, 409);
+  await call(`${scope}/tasks/${retryTask.id}/verify`, { outcome: 'not_received', reason: '只在草稿中，审核中和已发布均无该稿，图片封面核对一致', draftConfirmed: true }, 200);
+  await call(`${scope}/tasks/${retryTask.id}/retry`, { scheduledAt: new Date(Date.now() + 60_000).toISOString() }, 200);
+  assert.equal((await db.publishTask.findUniqueOrThrow({ where: { id: retryTask.id } })).status, 'scheduled');
+  const publishDraft = profiles.publishDraft;
+  let retryOptions;
+  profiles.publishDraft = async (...args) => { retryOptions = args[3]; return publishDraft(...args); };
+  try {
+    await db.publishTask.update({ where: { id: retryTask.id }, data: { scheduledAt: new Date(0) } });
+    await dispatch.dispatchDue();
+    assert.equal(retryOptions.attempt, 2);
+    assert.equal(retryOptions.retryOfAttempt, 1);
+    assert.equal(retryOptions.draftConfirmed, true, 'Worker 只读取本轮人工核对记录作为草稿重试授权');
+  } finally { profiles.publishDraft = publishDraft; }
+  await call(`${scope}/tasks/${retryTask.id}/verify`, { outcome: 'published', reason: '完成本轮模拟任务，供后续独立场景使用', remoteUrl: 'https://www.bilibili.com/read/cv45678' }, 200);
 
   nextReceipt = { status: 'failed', message: '平台要求安全验证，未提交' };
   const third = await schedule(); await dispatch.dispatchDue();

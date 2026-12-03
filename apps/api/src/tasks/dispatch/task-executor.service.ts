@@ -32,8 +32,8 @@ export class TaskExecutorService {
     private readonly leases: TaskLeaseService,
   ) { }
 
-  async submitClaim({ task, variant, account, channel, leaseId, trial }: AutomaticClaim, options: SubmitClaimOptions = {}) {
-    const claim = { task, variant, account, channel, leaseId, trial };
+  async submitClaim(claim: AutomaticClaim, options: SubmitClaimOptions = {}) {
+    const { task, variant, account, channel, leaseId, trial } = claim;
     const browserAuto = isBrowserAutoClaim(claim);
     let leaseLost = false;
     const beforeSubmit = async () => {

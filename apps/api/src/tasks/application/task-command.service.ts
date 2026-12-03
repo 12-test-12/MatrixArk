@@ -282,6 +282,9 @@ export class TaskCommandService {
       });
       requireTaskExecutor(task, userId, role);
       const browserAccepted = task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status);
+      if (input.outcome === 'not_received' && input.draftConfirmed && task.selectedMode !== 'browser_auto') {
+        throw new BadRequestException('仅浏览器自动投稿任务可以确认原草稿内容');
+      }
       if (browserAccepted ? input.outcome !== 'published'
         : task.status !== 'unknown' && !(task.status === 'failed' && input.outcome === 'not_received')) {
         throw new ConflictException('任务当前状态不能提交此项核对');
@@ -319,6 +322,7 @@ export class TaskCommandService {
           reason: input.reason,
           details: {
             outcome: input.outcome, attempt: task.attempts, previous: receiptSnapshot(task.result), assignment: assignmentAudit(task, userId),
+            ...(input.outcome === 'not_received' && input.draftConfirmed ? { draftConfirmed: true } : {}),
             ...('remoteId' in input && input.remoteId ? { remoteId: input.remoteId } : {})
           },
         },

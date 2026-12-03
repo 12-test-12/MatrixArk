@@ -166,6 +166,9 @@ export type BrowserTaskCapture = {
   detectedAt: string;
 };
 export type BrowserTaskStatus = {
+  draftUrl?: string | null;
+  manualRequired?: boolean;
+  managedByWorker?: boolean;
   enabled: boolean;
   opened: boolean;
   activeForTask: boolean;

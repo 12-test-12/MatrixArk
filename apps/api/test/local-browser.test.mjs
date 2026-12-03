@@ -10,11 +10,15 @@ process.env.DATABASE_URL = 'postgresql://fixture@127.0.0.1/matrixark_browser_tes
 const { LocalBrowserProfiles, BrowserBusyException } = await import('../dist/accounts/local-browser-profiles.js');
 const { BilibiliBrowserService } = await import('../dist/accounts/bilibili-browser.service.js');
 const { BilibiliBrowserController } = await import('../dist/accounts/bilibili-browser.controller.js');
+const { TaskExecutorService } = await import('../dist/tasks/dispatch/task-executor.service.js');
+const { TaskPlatformService } = await import('../dist/tasks/infrastructure/task-platform.service.js');
 const {
   BILIBILI_ARTICLE_EDIT_URL,
   BILIBILI_VIDEO_UPLOAD_URL,
   extractBilibiliPublishedWork,
   prefillBilibiliDraft,
+  bilibiliArticleDraftId,
+  bilibiliArticleDraftUrl,
 } = await import('../dist/accounts/bilibili-browser-prefill.js');
 
 async function setup(t) {
@@ -141,6 +145,63 @@ test('global browser lock covers separate manager instances and browser exit rel
   assert.equal((await other.get('ws-2', second.id)).accountId, null);
 });
 
+test('原草稿绑定跨服务重启保留，隔离账号和工作室且禁止覆盖不同内容', async t => {
+  const { profiles, options } = await setup(t);
+  const visited = [];
+  const launch = profiles.launch;
+  profiles.launch = async (...args) => { const context = await launch(...args); context.pages = () => [{ goto: async url => visited.push(url) }]; return context; };
+  const draft = { taskId: 'task', kind: 'article', title: '已审稿件', body: '正文', tags: [], imagePaths: [] };
+  const session = await profiles.open('ws', 'account', '111');
+  await profiles.check('ws', session.id, async () => 'account');
+  const url = bilibiliArticleDraftUrl('123456');
+  await profiles.prepareDraft('ws', session.id, draft, { reviewOnly: true, draftUrl: url });
+  assert.equal(visited.at(-1), url);
+  assert.equal((await profiles.savedTaskStatus('ws', draft.taskId, 'other-account')), null);
+  assert.equal((await profiles.savedTaskStatus('other-ws', draft.taskId, 'account')), null);
+  await assert.rejects(profiles.prepareDraft('ws', session.id, { ...draft, body: '不同正文' }), /不一致/);
+  await profiles.close('ws', session.id);
+  const restarted = new LocalBrowserProfiles(options);
+  restarted.launch = profiles.launch;
+  t.after(() => restarted.onModuleDestroy());
+  assert.equal((await restarted.savedTaskStatus('ws', draft.taskId, 'account')).draftUrl, url);
+  await restarted.open('ws', 'account', '111', session.id);
+  const result = await restarted.prepareDraft('ws', session.id, draft);
+  assert.equal(result.targetUrl, url);
+  assert.equal(visited.at(-1), url);
+  assert.equal(result.filled.length, 0, '人工复核不自动重填');
+  for (const invalid of ['https://example.com/?aid=1', url + '&type=update', 'http://member.bilibili.com/platform/upload/text/new-edit?aid=1', url + '#x']) {
+    assert.throws(() => bilibiliArticleDraftId(invalid));
+  }
+  assert.throws(() => bilibiliArticleDraftUrl('../escape'));
+  assert.equal(extractBilibiliPublishedWork(url), null, '草稿 aid 不能被误判为视频作品号');
+});
+
+test('待人工处理窗口的归属可由另一服务读取，关闭后不遗留占用且重开不新建草稿', async t => {
+  const { profiles, options, contexts } = await setup(t);
+  const session = await profiles.open('ws', 'account', '111');
+  await profiles.check('ws', session.id, async () => 'account');
+  const visited = [];
+  const page = new EventEmitter();
+  Object.assign(page, { goto: async url => visited.push(url), frames: () => [], waitForTimeout: async () => {},
+    locator: () => ({ first: () => ({ waitFor: async () => { throw new Error('editor unavailable'); } }) }) });
+  contexts.at(-1).pages = () => [page];
+  const draft = { taskId: 'pending-task', kind: 'article', title: '标题', body: '正文', tags: [], imagePaths: [] };
+  const result = await profiles.publishDraft('ws', session.id, draft);
+  assert.equal(result.manualRequired, true);
+  const peer = new LocalBrowserProfiles(options);
+  t.after(() => peer.onModuleDestroy());
+  const visible = await peer.savedTaskStatus('ws', draft.taskId, 'account');
+  assert.equal(visible.opened, true);
+  assert.equal(visible.managedByWorker, true);
+  await assert.rejects(peer.reservePublishing('other-ws', 'other-account'), BrowserBusyException);
+  await profiles.closeTask('ws', draft.taskId);
+  assert.equal((await peer.savedTaskStatus('ws', draft.taskId, 'account')).opened, false);
+  peer.launch = profiles.launch;
+  await peer.open('ws', 'account', '111', session.id);
+  const reopened = await peer.prepareDraft('ws', session.id, draft);
+  assert.equal(reopened.targetUrl, 'https://member.bilibili.com/', '未取得编号时引导查找旧稿，禁止再进新建页');
+});
+
 test('跨工作室人工窗口占用时只能等待，关闭后预约可以无竞争地打开对应 Profile', async t => {
   const { profiles, options } = await setup(t);
   const a = await profiles.open('ws-a', 'account-a', '111');
@@ -166,6 +227,37 @@ test('跨工作室人工窗口占用时只能等待，关闭后预约可以无�
   await assert.rejects(profiles.reservePublishing('ws-a', 'account-a'), BrowserBusyException, '消费后的预约不能释放活动窗口的锁');
   await peer.close('ws-b', b.id);
   await (await profiles.reservePublishing('ws-a', 'account-a')).release();
+});
+
+test('执行器保留浏览器预约，打开和核验自有 Profile 后收尾释放锁', async t => {
+  const { profiles, launches } = await setup(t);
+  const account = { id: 'account', workspaceId: 'ws', platform: 'bilibili',
+    channelKind: 'manual', externalId: 'bili-web-uid:111' };
+  const session = await profiles.open('ws', account.id, '111');
+  await profiles.check('ws', session.id, async () => account.id);
+  await profiles.close('ws', session.id);
+  const now = new Date();
+  const task = { id: 'task', workspaceId: 'ws', selectedMode: 'browser_auto', status: 'dispatching',
+    leaseId: 'lease', leaseExpiresAt: new Date(now.getTime() + 60_000) };
+  const variant = { title: '标题', body: '正文', tags: [], assets: [] };
+  const db = { $queryRaw: async () => [{ id: task.id, now }],
+    variant: { findUniqueOrThrow: async () => variant },
+    publishTask: { findUniqueOrThrow: async () => task } };
+  db.$transaction = async run => run(db);
+  let submitted = 0, stored;
+  // 只模拟平台提交；预约、打开、UID 核验和关闭均使用真实 Profile 管理逻辑。
+  profiles.publishDraft = async () => { submitted++; return { status: 'submitted', remoteId: '123' }; };
+  const platforms = new TaskPlatformService(db, {}, [], profiles, {});
+  const executor = new TaskExecutorService(db, {}, { recordRisk: async () => {} },
+    { storeAutomaticResult: async (_tx, _task, receipt) => { stored = receipt; } }, platforms, {});
+  const browserReservation = await platforms.reserveBrowser('ws', account.id);
+  await executor.submitClaim({ task, variant, account, channel: 'manual', leaseId: task.leaseId,
+    trial: false, browserReservation }, { leaseRenewIntervalMs: 0 });
+  assert.equal(stored.status, 'submitted', stored.message);
+  assert.equal(submitted, 1);
+  assert.equal(launches.length, 2, '执行器使用预约成功重新打开已登录 Profile');
+  assert.equal((await profiles.list('ws'))[0].opened, false);
+  await (await profiles.reservePublishing('ws', account.id)).release();
 });
 
 test('预约后放弃领取和启动失败均释放锁，服务退出也释放未消费的预约', async t => {

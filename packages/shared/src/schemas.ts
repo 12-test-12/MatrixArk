@@ -112,7 +112,7 @@ export const cancelTaskSchema = z.object({ reason: taskReason, verification: tas
 export const verifyTaskSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('accepted'), reason: taskReason, remoteId: z.string().trim().min(1).max(200) }).strict(),
   z.object({ outcome: z.literal('published'), reason: taskReason, ...workEvidence }).strict(),
-  z.object({ outcome: z.literal('not_received'), reason: taskReason }).strict(),
+  z.object({ outcome: z.literal('not_received'), reason: taskReason, draftConfirmed: z.literal(true).optional() }).strict(),
   z.object({ outcome: z.literal('unresolved'), reason: taskReason }).strict(),
 ]).refine((result) => result.outcome !== 'published' || result.remoteUrl || result.evidenceAssetId, '确认已发布须提交作品链接或截图');
 

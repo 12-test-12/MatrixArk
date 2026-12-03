@@ -56,7 +56,7 @@ try {
     || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
     throw new Error('MATRIXARK_E2E_BASE_URL 仅接受本机回环地址，不能对真实部署运行模拟 API。');
   }
-  const tests = spawn(process.execPath, ['--test', '--test-concurrency=1', 'apps/web/e2e/workflow.test.mjs'], {
+  const tests = spawn(process.execPath, ['--test', '--test-concurrency=1', 'apps/api/test/browser-input.e2e.mjs', 'apps/web/e2e/workflow.test.mjs'], {
     cwd: root, env: { ...process.env, MATRIXARK_E2E_BASE_URL: url.origin }, stdio: 'inherit',
   });
   const [code] = await once(tests, 'exit');

@@ -45,6 +45,7 @@ const historyQuerySchema = z.object({
 
 const browserOpenSchema = z.object({
   switchAccount: z.boolean().optional(),
+  draftUrl: z.string().trim().min(1).max(2048).optional(),
 }).strict();
 
 @Controller('workspaces/:workspaceId/tasks')
