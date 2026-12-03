@@ -53,7 +53,8 @@ export class TaskDispatchService {
   async dispatchDue(options: DispatchDueOptions = {}) {
     await this.leases.recoverExpiredClaims();
     const concurrency = Math.max(1, Math.min(16, Math.floor(options.concurrency ?? config.worker.dispatchConcurrency)));
-    const candidates = this.candidatesBefore(await databaseTime(this.prisma));
+    const now = await databaseTime(this.prisma);
+    let candidates = this.candidatesBefore(now);
 
     let dispatched = 0;
     let remaining = 50;
@@ -64,13 +65,14 @@ export class TaskDispatchService {
     let browserHandled = false;
     let deferredWorkspace = false;
     // 每个空闲执行位才领取下一条；游标跨过受阻候选，租约不在本地队列中空耗。
-    await runBounded(Array.from({ length: concurrency }), concurrency, async () => {
+    const runCandidates = () => runBounded(Array.from({ length: concurrency }), concurrency, async () => {
       try {
         while (remaining > 0 && !failure && !options.signal?.aborted) {
           // 先预占额度再推进游标，避免其他执行位暂占最后额度时丢弃已读候选。
           remaining--;
           const next = await candidates.next();
-          if (next.done || failure || options.signal?.aborted) return;
+          if (next.done) { remaining++; return; }
+          if (failure || options.signal?.aborted) return;
           const candidate = next.value;
           const browserAuto = candidate.selectedMode === 'browser_auto';
           while (browserAuto && browserClaim) await browserClaim;
@@ -115,10 +117,17 @@ export class TaskDispatchService {
         }
       } catch (error) { failure ??= { error }; }
     });
+    await runCandidates();
+    if (!browserHandled && deferredWorkspace && !failure && !options.signal?.aborted) {
+      // 其他工作室无可执行任务时，本轮立即回到最早到期任务，继续共用剩余派发额度。
+      this.servedBrowserWorkspaces.clear();
+      if (remaining > 0) {
+        candidates = this.candidatesBefore(now);
+        await runCandidates();
+      }
+    }
     // 查询或领取失败时，先等其他已领取任务收尾，再让外层轮询重试，避免并发量叠加。
     if (failure) throw failure.error;
-    // 有机会执行的工作室均已轮到，下一轮从最早到期任务重新开始。
-    if (!browserHandled && deferredWorkspace) this.servedBrowserWorkspaces.clear();
     return dispatched;
   }
 }

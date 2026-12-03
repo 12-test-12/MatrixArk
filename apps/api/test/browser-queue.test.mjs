@@ -97,6 +97,30 @@ test('多个工作室轮转执行浏览器任务，同时继续处理非浏览�
   assert.equal(released, 5);
 });
 
+test('同一工作室连续新任务立即执行，其他工作室受阻时不空等且共享 50 条派发额度', async () => {
+  const task = (id, workspaceId = 'a', selectedMode = 'browser_auto') => ({ id, workspaceId, selectedMode, accountId: id, scheduledAt: new Date(0) });
+  const tasks = [task('a1')], done = new Set(), claimed = [];
+  const service = new TaskDispatchService({ $queryRaw: async () => [{ now: new Date() }],
+    publishTask: { findMany: async ({ where, take }) => {
+      const after = where.AND.find(item => item.OR)?.OR[1].id.gt;
+      return tasks.filter(item => !done.has(item.id) && (!after || item.id > after))
+        .sort((a, b) => a.id.localeCompare(b.id)).slice(0, take);
+    } } },
+  { claim: async item => { claimed.push(item.id); return item.id === 'blocked' ? false : { task: item }; } },
+  { submitClaim: async ({ task }) => { done.add(task.id); } },
+  { recoverExpiredClaims: async () => {} }, { dispatchScope: () => ({}) });
+  assert.equal(await service.dispatchDue(), 1);
+  tasks.push(task('a2'));
+  assert.equal(await service.dispatchDue(), 1, '只有原工作室时，下一次轮询直接领取');
+  tasks.push(task('a3'), task('blocked', 'b'));
+  assert.equal(await service.dispatchDue(), 1, '其他工作室受阻时，原工作室仍可继续');
+  assert.ok(claimed.indexOf('blocked') < claimed.indexOf('a3'), '先给其他工作室执行机会');
+  tasks.push(task('a4'), ...Array.from({ length: 49 }, (_, index) => task(`official-${index}`, 'c', 'official_api')));
+  assert.equal(await service.dispatchDue({ concurrency: 4 }), 50, '回退扫描沿用同一轮剩余额度');
+  assert.ok(done.has('a4'));
+  assert.equal(done.size, 53);
+});
+
 test('浏览器领取等待期间收到退出信号，只收尾已经领取的任务并释放预约', async () => {
   const tasks = ['a', 'b'].map(id => ({ id, workspaceId: id, accountId: id, selectedMode: 'browser_auto', scheduledAt: new Date(0) }));
   const stopped = new AbortController(), claimed = [], executed = [];
