@@ -9,12 +9,15 @@ import { readBilibiliPublicationStatuses, type BrowserStatusTarget } from './bil
 import {
   BILIBILI_ARTICLE_EDIT_URL,
   BILIBILI_VIDEO_UPLOAD_URL,
+  bilibiliArticleDraftId,
+  bilibiliArticleDraftUrl,
   extractBilibiliPublishedWork,
   prefillBilibiliDraft,
   publishBilibiliDraft,
   type BilibiliBrowserDraft,
   type BrowserDraftPrefillResult,
   type BrowserPublishOptions,
+  type BrowserDraftOptions,
   type BrowserPublishResult,
   type BrowserPublishedCapture,
 } from './bilibili-browser-prefill';
@@ -28,6 +31,12 @@ const sessionSchema = z.object({
 });
 export type LocalBrowserSession = z.infer<typeof sessionSchema>;
 export type BrowserIdentity = { uid: string; name: string };
+const taskDraftSchema = z.object({ taskId: z.string().min(1), accountId: z.string().min(1),
+  contentHash: z.string().regex(/^[a-f0-9]{64}$/u), kind: z.enum(['article', 'video']),
+  draftId: uid.optional(), snapshot: z.string().optional(), manualRequired: z.boolean(),
+  manualAttempt: z.number().int().nonnegative().optional(),
+  reason: z.string().optional(), browserToken: z.string().optional() });
+type TaskDraftRecord = z.infer<typeof taskDraftSchema>;
 type Options = { enabled: boolean; root: string; channel: 'msedge' | 'chrome' };
 type ActiveTaskState = {
   taskId: string;
@@ -401,7 +410,81 @@ export class LocalBrowserProfiles {
     });
   }
 
-  async prepareDraft(workspaceId: string, id: string, draft: BilibiliBrowserDraft): Promise<BrowserDraftPrefillResult> {
+  private async taskRecordPath(workspaceId: string, id: string, taskId: string) {
+    return join(await this.directory(workspaceId, id), `task-${createHash('sha256').update(taskId).digest('hex')}.json`);
+  }
+
+  private async readTaskRecord(workspaceId: string, id: string, taskId: string) {
+    try {
+      const path = await this.taskRecordPath(workspaceId, id, taskId);
+      if ((await lstat(path)).isSymbolicLink()) throw new Error('unsafe_task_record');
+      const value = taskDraftSchema.parse(JSON.parse(await readFile(path, 'utf8')));
+      if (value.taskId !== taskId) throw new Error('wrong_task_record');
+      return value;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new ConflictException('本地草稿记录损坏，请人工核对原稿，禁止自动新建替代草稿');
+    }
+  }
+
+  private async saveTaskRecord(workspaceId: string, id: string, record: TaskDraftRecord) {
+    const path = await this.taskRecordPath(workspaceId, id, record.taskId);
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    await writeFile(temporary, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
+    await rename(temporary, path);
+  }
+
+  async savedTaskStatus(workspaceId: string, taskId: string, accountId: string) {
+    const session = (await this.list(workspaceId)).find(item => item.accountId === accountId && !item.error);
+    if (!session) return null;
+    const record = await this.readTaskRecord(workspaceId, session.id, taskId);
+    if (!record || record.accountId !== accountId) return null;
+    let opened = false;
+    if (record.browserToken) {
+      try {
+        const lock = await readFile(join(this.options.root, 'browser.lock'), 'utf8');
+        if (lock === record.browserToken) { process.kill(JSON.parse(lock).pid, 0); opened = true; }
+      } catch { /* 已退出或关闭的窗口不能显示为运行中。 */ }
+    }
+    return { sessionId: session.id, draftUrl: record.draftId ? bilibiliArticleDraftUrl(record.draftId) : null,
+      manualRequired: record.manualRequired, reason: record.reason ?? null, opened,
+      managedByWorker: opened && this.active?.token !== record.browserToken };
+  }
+
+  private async draftOptions(active: ActiveBrowser, draft: BilibiliBrowserDraft, reviewOnly = false, draftUrl?: string,
+    retry?: Pick<BrowserPublishOptions, 'attempt' | 'retryOfAttempt' | 'draftConfirmed'>): Promise<BrowserDraftOptions> {
+    const session = await this.get(active.workspaceId, active.id);
+    if (!session.accountId) throw new ConflictException('请先关联发布账号');
+    const contentHash = createHash('sha256').update(JSON.stringify(draft)).digest('hex');
+    let record = await this.readTaskRecord(active.workspaceId, active.id, draft.taskId);
+    if (record && (record.accountId !== session.accountId || record.contentHash !== contentHash)) {
+      throw new ConflictException('本地原草稿与当前任务内容不一致，请人工核对，禁止覆盖或新建');
+    }
+    const base: TaskDraftRecord = { taskId: draft.taskId, accountId: session.accountId, contentHash, kind: draft.kind, manualRequired: false };
+    if (draftUrl) {
+      if (!reviewOnly || draft.kind !== 'article') throw new ConflictException('仅人工核对图文任务时可以绑定原草稿');
+      let draftId: string;
+      try { draftId = bilibiliArticleDraftId(draftUrl); } catch (error) { throw new BadRequestException((error as Error).message); }
+      record = { ...base, draftId, manualRequired: true, reason: '已绑定原草稿，请人工核对后继续处理' };
+      await this.saveTaskRecord(active.workspaceId, active.id, record);
+    }
+    const confirmedRetry = retry?.retryOfAttempt !== undefined && Number.isInteger(retry.retryOfAttempt)
+      && retry.retryOfAttempt >= (record?.manualAttempt ?? 0) && retry.attempt === retry.retryOfAttempt + 1;
+    return { draftId: record?.draftId, snapshot: record?.snapshot,
+      confirmExisting: confirmedRetry && retry?.draftConfirmed === true,
+      reviewOnly: reviewOnly || Boolean(record && ((!confirmedRetry && record.manualRequired) || !record.draftId)),
+      onPreparing: async () => {
+        record = { ...base };
+        await this.saveTaskRecord(active.workspaceId, active.id, record);
+      },
+      onDraftSaved: async (draftId, snapshot) => {
+        record = { ...base, draftId, snapshot };
+        await this.saveTaskRecord(active.workspaceId, active.id, record);
+      } };
+  }
+
+  async prepareDraft(workspaceId: string, id: string, draft: BilibiliBrowserDraft,
+    options?: { reviewOnly?: boolean; draftUrl?: string }): Promise<BrowserDraftPrefillResult> {
     return this.operation(async () => {
       const active = this.active;
       if (!active || active.workspaceId !== workspaceId || active.id !== id) {
@@ -410,7 +493,7 @@ export class LocalBrowserProfiles {
       active.activeTask = { taskId: draft.taskId, targetUrl: '', filled: [], manualSteps: [] };
       this.attachCaptureWatcher(active);
       const page = active.context.pages()[0] ?? await active.context.newPage();
-      const result = await prefillBilibiliDraft(page, draft);
+      const result = await prefillBilibiliDraft(page, draft, await this.draftOptions(active, draft, options?.reviewOnly, options?.draftUrl));
       active.activeTask.targetUrl = result.targetUrl;
       active.activeTask.filled = result.filled;
       active.activeTask.manualSteps = result.manualSteps;
@@ -428,7 +511,8 @@ export class LocalBrowserProfiles {
       active.activeTask = { taskId: draft.taskId, targetUrl: '', filled: [], manualSteps: [] };
       this.attachCaptureWatcher(active);
       const page = active.context.pages()[0] ?? await active.context.newPage();
-      const result = await publishBilibiliDraft(page, draft, { ...options, beforeSubmit: async () => {
+      const savedOptions = await this.draftOptions(active, draft, false, undefined, options);
+      const result = await publishBilibiliDraft(page, draft, { ...options, ...savedOptions, beforeSubmit: async () => {
         const session = await this.get(workspaceId, id);
         const response = await active.context.request.get('https://api.bilibili.com/x/web-interface/nav', {
           timeout: 10_000, maxRedirects: 0,
@@ -442,8 +526,20 @@ export class LocalBrowserProfiles {
         } finally { await response.dispose().catch(() => undefined); }
         return options.beforeSubmit ? options.beforeSubmit() : true;
       } });
-      active.activeTask.targetUrl = draft.kind === 'video' ? BILIBILI_VIDEO_UPLOAD_URL : BILIBILI_ARTICLE_EDIT_URL;
+      const record = await this.readTaskRecord(workspaceId, id, draft.taskId);
+      if (result.manualRequired) {
+        const session = await this.get(workspaceId, id);
+        const manual = record ?? { taskId: draft.taskId, accountId: session.accountId!, kind: draft.kind,
+          contentHash: createHash('sha256').update(JSON.stringify(draft)).digest('hex'), manualRequired: true };
+        await this.saveTaskRecord(workspaceId, id, { ...manual, manualRequired: true, manualAttempt: Math.max(record?.manualAttempt ?? 0, options.attempt ?? 0),
+          reason: result.message, browserToken: active.token });
+      }
+      active.activeTask.targetUrl = record?.draftId ? bilibiliArticleDraftUrl(record.draftId)
+        : draft.kind === 'video' ? BILIBILI_VIDEO_UPLOAD_URL : BILIBILI_ARTICLE_EDIT_URL;
       active.activeTask.manualSteps = result.message ? [result.message] : [];
+      if (result.status === 'failed' || result.status === 'unknown') {
+        this.logger.warn(`浏览器自动投稿${result.status === 'failed' ? '失败' : '结果待核实'} · ${draft.taskId}: ${result.message ?? '无说明'}`);
+      }
       // 平台回包里已拿到作品号时直接记为捕获，省得运营再从浏览器里抄。
       if (result.remoteUrl && !active.activeTask.capture) {
         const found = extractBilibiliPublishedWork(result.remoteUrl);

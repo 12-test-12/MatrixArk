@@ -162,7 +162,7 @@ function WorkspaceBody({ workspace, currentUserId, section, itemId, topicView, t
   if (section === 'topics') return <Topics scope={scope} openManuscript={openManuscript} canConfigureAi={workspace.role === 'owner'}
     view={topicView} selected={topicWorkId} onView={onTopicView} onSelect={onTopicWork} />;
   if (section === 'tasks') return <Tasks scope={scope} role={workspace.role} currentUserId={currentUserId} initialId={itemId} trial={workspace.trial}
-    openManuscripts={openManuscripts} counts={summary.data?.taskCounts} refreshSummary={summary.refresh} />;
+    onSelect={openTasks} openManuscripts={openManuscripts} counts={summary.data?.taskCounts} refreshSummary={summary.refresh} />;
   if (section === 'performance') return <Performance scope={scope} role={workspace.role} initialAccount={itemId} openTask={openTasks} />;
   if (section === 'members') return <Members scope={scope} role={workspace.role} currentUserId={currentUserId} />;
   if (section === 'monitor') return canMonitorWorker(workspace.role)

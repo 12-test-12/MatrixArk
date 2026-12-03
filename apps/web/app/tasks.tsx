@@ -179,11 +179,14 @@ type TaskOperation = keyof typeof taskActions;
 type VerifyOutcome = 'unresolved' | 'accepted' | 'published' | 'not_received';
 
 function TaskOperationForm({ mode, path, task, saved, action }: {
-  mode: Exclude<TaskOperation, 'correct'>; path: string; task: TaskDetail; saved: () => void; action: ReturnType<typeof useAction>;
+  mode: Exclude<TaskOperation, 'correct'>; path: string; task: TaskDetail; saved: (notice?: string) => void; action: ReturnType<typeof useAction>;
 }) {
   const evidence = useTaskEvidence(path);
   const browserSubmission = task.selectedMode === 'browser_auto' && ['submitted', 'under_review'].includes(task.status);
-  const [outcome, setOutcome] = useState<VerifyOutcome>(browserSubmission ? 'published' : task.status === 'failed' ? 'not_received' : 'unresolved');
+  const [retryVerified, setRetryVerified] = useState(false);
+  const verifyBeforeRetry = mode === 'retry' && ['unknown', 'failed'].includes(task.status) && !retryVerified;
+  const [outcome, setOutcome] = useState<VerifyOutcome>(browserSubmission ? 'published' : task.status === 'failed' || mode === 'retry' ? 'not_received' : 'unresolved');
+  const [draftConfirmed, setDraftConfirmed] = useState(false);
   const needsTime = mode === 'schedule' || mode === 'resume' || mode === 'retry';
   const time = new Date(mode === 'schedule' && new Date(task.scheduledAt).getTime() > Date.now()
     ? task.scheduledAt : Date.now() + 5 * 60_000);
@@ -195,6 +198,13 @@ function TaskOperationForm({ mode, path, task, saved, action }: {
       if (needsTime) {
         const date = new Date(String(fields.get('scheduledAt') ?? ''));
         if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) throw new Error('请选择未来的计划时间。');
+        if (verifyBeforeRetry) {
+          const reason = String(fields.get('reason') ?? '').trim();
+          if (!reason) throw new Error('请填写确认尚未提交的核对依据。');
+          await post(path + '/verify', { outcome: 'not_received', reason,
+            ...(draftConfirmed && task.selectedMode === 'browser_auto' ? { draftConfirmed: true } : {}) });
+          setRetryVerified(true);
+        }
         await api(path + '/' + mode, { method: mode === 'schedule' ? 'PATCH' : 'POST', body: { scheduledAt: date.toISOString() } });
       } else {
         const reason = String(fields.get('reason') ?? '').trim();
@@ -204,7 +214,8 @@ function TaskOperationForm({ mode, path, task, saved, action }: {
           if (task.status === 'handed_off' && !verification) throw new Error('请填写确认尚未发布的核对依据。');
           await post(path + '/cancel', { reason, verification: verification || undefined });
         } else {
-          const body: { outcome: VerifyOutcome; reason: string; remoteId?: string; remoteUrl?: string; evidenceAssetId?: string } = { outcome, reason };
+          const body: { outcome: VerifyOutcome; reason: string; remoteId?: string; remoteUrl?: string; evidenceAssetId?: string; draftConfirmed?: true } = { outcome, reason };
+          if (outcome === 'not_received' && draftConfirmed && task.selectedMode === 'browser_auto') body.draftConfirmed = true;
           if (outcome === 'accepted') body.remoteId = String(fields.get('remoteId') ?? '').trim();
           if (outcome === 'published') {
             body.remoteUrl = readWorkUrl(fields);
@@ -214,7 +225,7 @@ function TaskOperationForm({ mode, path, task, saved, action }: {
           await post(path + '/verify', body);
         }
       }
-      saved();
+      saved(mode === 'verify' && outcome === 'not_received' ? '已确认未提交。负责人或编辑现在可以点击「重新排期重试」，请先关闭任务浏览器。' : undefined);
     });
   }
   return <form className="form-stack" onSubmit={submit} aria-busy={action.busy}>
@@ -222,24 +233,36 @@ function TaskOperationForm({ mode, path, task, saved, action }: {
       {needsTime && <label>新计划时间 <small>{Intl.DateTimeFormat().resolvedOptions().timeZone}</small>
         <input name="scheduledAt" type="datetime-local" defaultValue={localTime} required />
       </label>}
-      {mode === 'verify' && <>
+      {retryVerified && mode === 'retry' && <p className="muted small" role="status">未提交的核对已保存。若排期保存失败，可直接修改时间重试，无需重复核对。</p>}
+      {(mode === 'verify' || verifyBeforeRetry) && <>
+        {verifyBeforeRetry && <p className="muted small">重新排期前须确认本次尚未提交。请核对草稿、审核中和已发布记录，再填写依据；保存后复用原任务。</p>}
         <label>核对结论<select value={outcome} onChange={(event) => {
           setOutcome(event.target.value as VerifyOutcome); evidence.choose();
         }}>
-          {task.status === 'unknown' && <>
+          {!verifyBeforeRetry && task.status === 'unknown' && <>
             <option value="unresolved">仍无法确认</option>
             {task.executionChannel === 'official' && <option value="accepted">平台已受理</option>}
           </>}
-          {(task.status === 'unknown' || browserSubmission) && <option value="published">确认已发布</option>}
+          {!verifyBeforeRetry && (task.status === 'unknown' || browserSubmission) && <option value="published">确认已发布</option>}
           {!browserSubmission && !(task.selectedMode === 'browser_auto' && task.result?.remoteId)
-            && <option value="not_received">{task.executionChannel === 'official' ? '确认平台未受理' : '确认未发布'}</option>}
+            && <option value="not_received">{task.executionChannel === 'official' ? '确认平台未受理'
+              : task.selectedMode === 'browser_auto' ? '确认未提交（仅有草稿或没有稿件）' : '确认未发布'}</option>}
         </select></label>
         {outcome === 'accepted' && <label>B 站文章 ID
           <input name="remoteId" required inputMode="numeric" pattern="[1-9][0-9]{0,19}" defaultValue={task.result?.remoteId ?? ''} />
         </label>}
         {outcome === 'published' && <EvidenceFields choose={evidence.choose} />}
+        {outcome === 'not_received' && task.selectedMode === 'browser_auto' && <>
+          <p className="muted small">请同时检查草稿、审核中和已发布记录。仅保存草稿不算投稿成功；有审核中或已发布记录时，请勿选择此项。</p>
+          <label className="check-line"><input type="checkbox" checked={draftConfirmed} onChange={event => setDraftConfirmed(event.target.checked)} />
+            已核对原草稿与已审版本一致（含图片、封面），允许下次排期复用
+          </label>
+          <p className="muted small">{verifyBeforeRetry
+            ? '旧任务请先在上方绑定草稿编辑链接。填写新时间和核对依据后确认排期；请先关闭浏览器窗口，系统才可接管。'
+            : '旧任务请先在上方绑定草稿编辑链接。保存核对后，点击「重新排期重试」选择时间；排期前关闭浏览器窗口，系统才可接管。'}</p>
+        </>}
       </>}
-      {!needsTime && <label>{mode === 'cancel' ? '取消原因' : outcome === 'unresolved' ? '已检查内容及下一步' : '核对依据'}
+      {(!needsTime || verifyBeforeRetry) && <label>{mode === 'cancel' ? '取消原因' : outcome === 'unresolved' ? '已检查内容及下一步' : '核对依据'}
         <textarea name="reason" required rows={3} maxLength={1000} />
       </label>}
       {mode === 'cancel' && task.status === 'handed_off' && <label>确认未发布的依据
@@ -260,7 +283,8 @@ function TaskActions({ task, path, role, executable, changed }: { task: TaskDeta
     if (task.status === 'scheduled') actions.push('schedule');
     if (task.status === 'paused') actions.push('resume');
     if (task.status === 'scheduled' || task.status === 'paused' || (task.status === 'handed_off' && role === 'owner')) actions.push('cancel');
-    if (task.status === 'verified') actions.push('retry');
+    if (task.status === 'verified' || (executable && ['unknown', 'failed'].includes(task.status)
+      && !task.result?.remoteId && !task.result?.remoteUrl)) actions.push('retry');
   }
   if (executable && (task.status === 'unknown'
     || (task.status === 'failed' && !(task.selectedMode === 'browser_auto' && task.result?.remoteId))
@@ -268,10 +292,10 @@ function TaskActions({ task, path, role, executable, changed }: { task: TaskDeta
   if ((executable && task.status === 'failed') || (role === 'owner' && task.status === 'canceled')) actions.push('correct');
   if (actions.length === 0) return null;
   const active = mode && actions.includes(mode) ? mode : undefined;
-  function saved() {
+  function saved(notice?: string) {
     if (!active) return;
     setMode(undefined);
-    changed(taskActions[active][1]);
+    changed(notice ?? taskActions[active][1]);
   }
   return <div className="task-section">
     <h3>任务操作</h3>
@@ -314,11 +338,14 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
   const browserAction = useAction();
   const receiptAction = useAction();
   const [browserResult, setBrowserResult] = useState<BrowserOpenResult | null>(null);
+  const [originalDraftUrl, setOriginalDraftUrl] = useState('');
   const task = detail.data;
   const recordable = Boolean(task && canExecuteTask(task, userId, role));
   const isLocalBrowserHandoff = Boolean((task?.selectedMode === 'local_browser' || task?.selectedMode === 'browser_auto')
     && task.status === 'handed_off' && !trial && recordable);
-  const browserStatus = useResource<BrowserTaskStatus>(isLocalBrowserHandoff ? path + '/browser' : null, 2_500);
+  const isBrowserReview = Boolean(task?.selectedMode === 'browser_auto' && ['unknown', 'failed', 'verified'].includes(task.status)
+    && !trial && recordable);
+  const browserStatus = useResource<BrowserTaskStatus>(isLocalBrowserHandoff || isBrowserReview ? path + '/browser' : null, 2_500);
   // 只拦截后端认定为「仅 UID 历史账号」的 B 站人工任务；扫码 / Cookie 接入的 B 站账号可以正常交接与回填。
   const blockedHandoff = task?.status === 'handed_off' && task.account.platform === 'bilibili'
     && task.account.channelKind === 'manual' && task.account.accessMethod === 'manual_uid';
@@ -366,7 +393,49 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
       <Feedback error={detail.error || (!browserWaiting && task.lastError) || undefined} />
       {browserWaiting && <p className="muted small" role="status">{task.lastError}</p>}
       {task.status === 'unknown' && <div className="feedback" role="status">
-        <span>平台回执尚未确认（网络超时或回调延迟），请先核对目标平台是否已发出，再到下方「核对发布结果」更新状态；切勿盲目重试导致重复投稿。</span>
+        <span>平台回执尚未确认，请先核对创作中心的草稿、审核中和已发布记录，再到下方「核对发布结果」更新状态；系统不会自动重投。</span>
+      </div>}
+      {isBrowserReview && <div className="task-section form-stack">
+        <h3><ExternalLink size={17} aria-hidden="true" />原草稿与人工处理</h3>
+        <p className="muted small">这里仅打开原稿核对，不重新预填、上传或自动发布。草稿已保存不代表已提交审核。</p>
+        {task.status === 'verified' ? <p className="feedback" role="status">已确认本次未提交。负责人或编辑可在下方点击「重新排期重试」选择新时间；到点后核对并复用原草稿。请先关闭任务浏览器窗口。</p>
+          : <ol className="muted small">
+            <li>找到这条任务的原草稿，核对标题、正文、图片和封面，并绑定其编辑链接。</li>
+            <li>若仅有草稿，且审核中、已发布均无该稿：点击下方「重新排期重试」，填写新时间、核对依据，并确认草稿内容一致。</li>
+            <li>若在浏览器中手动发布成功：在下方「核对发布结果」选择「确认已发布」，填写公开作品链接或上传发布截图。</li>
+          </ol>}
+        {browserStatus.data?.managedByWorker && <p className="feedback" role="status">
+          Worker 已保留浏览器，请直接在原窗口查看验证并核对结果。处理完后关闭窗口，其他排队任务才能继续使用浏览器。
+        </p>}
+        {browserStatus.data?.draftUrl && <p className="muted small">已记录原草稿链接，重新打开会复用这份草稿。</p>}
+        {!browserStatus.data?.opened && <>
+          <label>已有草稿编辑链接（选填）
+            <input type="url" value={originalDraftUrl} onChange={event => setOriginalDraftUrl(event.target.value)}
+              aria-describedby={`draft-help-${id} draft-error-${id}`}
+              aria-invalid={Boolean(browserAction.error)}
+              placeholder="https://member.bilibili.com/platform/upload/text/new-edit?aid=…" disabled={browserAction.busy} />
+          </label>
+          <p id={`draft-help-${id}`} className="muted small">旧任务没有记录编号时，在 B 站找到原草稿，点击「编辑」，复制完整编辑链接粘贴到这里。</p>
+          <button type="button" className="button compact" disabled={browserAction.busy || browserStatus.loading}
+            onClick={() => void browserAction.run(async () => {
+              const opened = await post<BrowserOpenResult>(path + '/browser', {
+                ...(originalDraftUrl.trim() && { draftUrl: originalDraftUrl.trim() }),
+              });
+              setBrowserResult(opened);
+              browserStatus.refresh();
+            })}>
+            <ExternalLink size={15} aria-hidden="true" />
+            {browserAction.busy ? '正在打开核对入口…' : browserStatus.data?.draftUrl || originalDraftUrl.trim()
+              ? '打开原草稿核对（不重新预填）' : '打开创作中心查找原草稿'}
+          </button>
+        </>}
+        {browserStatus.data?.opened && !browserStatus.data.managedByWorker && <button type="button" className="button compact" disabled={browserAction.busy}
+          onClick={() => void browserAction.run(async () => {
+            await post(path + '/browser/close', {}); browserStatus.refresh();
+          }, '已关闭任务浏览器。')}>关闭任务浏览器</button>}
+        {(browserStatus.data?.manualSteps ?? browserResult?.manualSteps ?? []).map((step, index) => <p key={index} className="muted small">{step}</p>)}
+        <div id={`draft-error-${id}`} aria-live="polite"><Feedback error={browserStatus.error || browserAction.error} /></div>
+        {browserAction.notice && <p className="muted small" role="status">{browserAction.notice}</p>}
       </div>}
       {task.isSandbox && <p className="feedback">沙箱演示任务：仅用于流程演练，不会向真实平台发布，也不计入作品成效。</p>}
       <dl className="task-meta">
@@ -464,7 +533,7 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
         detail.refresh();
         onRecorded(`「${task.variant.title}」的发布结果已保存。`);
       }} />}
-      <TaskActions key={task.status} task={task} path={path} role={role} executable={recordable} changed={(notice) => {
+      <TaskActions task={task} path={path} role={role} executable={recordable} changed={(notice) => {
         detail.refresh();
         onRecorded(notice);
       }} />
@@ -534,10 +603,11 @@ function TaskDetails({ id, scope, role, userId, members, onAssignmentChanged, on
   </section>;
 }
 
-export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSummary, openManuscripts, trial }: {
+export function Tasks({ scope, role, currentUserId, initialId, onSelect, counts, refreshSummary, openManuscripts, trial }: {
   scope: string; role: Role; initialId: string; counts?: WorkbenchSummary['taskCounts']; trial?: boolean;
   refreshSummary: () => void; openManuscripts: () => void;
   currentUserId: string;
+  onSelect: (id: string) => void;
 }) {
   const [status, setStatus] = useState<'' | TaskStatus>(initialId ? '' : roleView[role].taskStatus ?? '');
   const [selected, setSelected] = useState(initialId);
@@ -580,8 +650,12 @@ export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSu
   }, [filteredItems, currentUserId, role]);
 
   const narrowing = Boolean(keyword.trim()) || platformFilter !== 'all' || assignmentFilter !== 'all';
-  const active = (filteredItems.some(({ id }) => id === selected) || (!narrowing && selected === initialId) ? selected : '')
-    || filteredItems[0]?.id || '';
+  const active = selected || filteredItems[0]?.id || '';
+  useEffect(() => {
+    if (!active) return;
+    if (!selected) setSelected(active);
+    if (active !== initialId) onSelect(active);
+  }, [active, selected, initialId, onSelect]);
   const nextBrowserTaskId = useMemo(() => {
     if (!pendingBrowserTasks.length) return undefined;
     const index = pendingBrowserTasks.findIndex((task) => task.id === active);
@@ -691,14 +765,14 @@ export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSu
                 type="text"
                 placeholder="任务标题或发布账号…"
                 value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
+                onChange={(e) => { setKeyword(e.target.value); setSelected(''); }}
                 aria-label="搜索任务或账号"
               />
               {keyword && (
                 <button
                   type="button"
                   className="clear-btn"
-                  onClick={() => setKeyword('')}
+                  onClick={() => { setKeyword(''); setSelected(''); }}
                   aria-label="清除搜索"
                 >
                   <X size={13} aria-hidden="true" />
@@ -711,7 +785,7 @@ export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSu
             <select
               className="platform-select"
               value={platformFilter}
-              onChange={(e) => setPlatformFilter(e.target.value)}
+              onChange={(e) => { setPlatformFilter(e.target.value); setSelected(''); }}
               aria-label="按发布平台筛选"
             >
               <option value="all">全部平台</option>
@@ -762,7 +836,6 @@ export function Tasks({ scope, role, currentUserId, initialId, counts, refreshSu
           list.refresh(); refreshSummary();
         }}
         nextBrowserTaskId={nextBrowserTaskId} onSelectTask={chooseTask} onRecorded={(title) => {
-        if (status === 'handed_off') setSelected((current) => current === active ? (nextBrowserTaskId ?? '') : current);
         setRecordedTitle(title);
         pushToast(title, 'success');
         list.refresh();

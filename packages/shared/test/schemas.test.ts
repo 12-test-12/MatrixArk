@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loginSchema, recordResultSchema, scheduleTasksSchema } from '../src/schemas.js';
+import { loginSchema, recordResultSchema, scheduleTasksSchema, verifyTaskSchema } from '../src/schemas.js';
 
 it('登录校验保留短密码兼容，拒绝超过注册上限的输入并统一邮箱格式', () => {
   expect(loginSchema.parse({ email: ' User@Example.test ', password: 'a' }).email).toBe('user@example.test');
@@ -8,6 +8,11 @@ it('登录校验保留短密码兼容，拒绝超过注册上限的输入并统�
 });
 
 describe('任务与回执校验规则', () => {
+  it('原草稿内容确认只属于确认未提交，不能代替已发布的作品证据', () => {
+    expect(verifyTaskSchema.safeParse({ outcome: 'not_received', reason: '核对仅有草稿', draftConfirmed: true }).success).toBe(true);
+    expect(verifyTaskSchema.safeParse({ outcome: 'not_received', reason: '核对仅有草稿', draftConfirmed: 'true' }).success).toBe(false);
+    expect(verifyTaskSchema.safeParse({ outcome: 'published', reason: '仅有草稿', draftConfirmed: true }).success).toBe(false);
+  });
   it('排期时间必须是带时区的合法 ISO 字符串', () => {
     const valid = {
       variantIds: ['a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d'],

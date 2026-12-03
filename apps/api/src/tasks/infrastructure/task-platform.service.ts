@@ -238,6 +238,7 @@ export class TaskPlatformService {
     }
     let ownedSessionId: string | undefined;
     let publishing = false;
+    let keepBrowser = false;
     try {
       const draft = await browserDraft(this.prisma, this.storage, account.workspaceId, variant.id, task.id);
       const session = await this.profiles.requireVerified(account.workspaceId, account.id, uid);
@@ -250,16 +251,24 @@ export class TaskPlatformService {
         return account.id;
       });
       if (checked.status !== 'verified') return { status: 'failed', message: '本地浏览器登录已失效，请重新核验 UID' };
+      // Claim 保留领取前的任务快照，数据库中的 attempts 已在领取时加一。
+      const verification = task.attempts > 0 ? await this.prisma.taskEvent.findFirst({
+        where: { workspaceId: task.workspaceId, taskId: task.id, kind: 'verified', toStatus: 'verified' }, orderBy: { id: 'desc' },
+      }) : null;
+      const details = verification?.details as { outcome?: string; attempt?: number; draftConfirmed?: boolean } | undefined;
+      const retry = details?.outcome === 'not_received' && details.attempt === task.attempts
+        ? { retryOfAttempt: details.attempt, draftConfirmed: details.draftConfirmed === true } : {};
       publishing = true;
-      const result = await this.profiles.publishDraft(account.workspaceId, session.id, draft, { beforeSubmit });
-      return { ...result, raw: { browserAuto: true } };
+      const result = await this.profiles.publishDraft(account.workspaceId, session.id, draft, { beforeSubmit, attempt: task.attempts + 1, ...retry });
+      keepBrowser = result.manualRequired === true;
+      return { ...result, raw: { browserAuto: true, ...(result.verification && { verification: result.verification }) } };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return publishing
         ? { status: 'unknown', message: `浏览器自动投稿中断（${message}），请到创作中心核对是否已生成稿件` }
         : { status: 'failed', message: `浏览器自动投稿未开始：${message}` };
     } finally {
-      if (ownedSessionId) await this.profiles.close(account.workspaceId, ownedSessionId).catch(() => undefined);
+      if (ownedSessionId && !keepBrowser) await this.profiles.close(account.workspaceId, ownedSessionId).catch(() => undefined);
       await claim.browserReservation?.release();
     }
   }

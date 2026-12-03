@@ -207,3 +207,147 @@ test('browser-busy-task-remains-scheduled-and-shows-waiting-without-error-alert'
   assert.equal(f.task().status, 'scheduled');
   f.assertHealthy();
 });
+
+test('unknown-browser-task-opens-bound-draft-and-keeps-manual-verification-window', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { loggedIn: true, seeded: true });
+  Object.assign(f.task(), { status: 'unknown', handedOffAt: null, executionChannel: 'browser', selectedMode: 'browser_auto' });
+  const draftUrl = 'https://member.bilibili.com/platform/upload/text/new-edit?aid=123456';
+  let opened = false;
+  const opens = [];
+  await f.page.context().route(`**${scope}/tasks/task-fixture/browser`, async route => {
+    if (route.request().method() === 'POST') {
+      opens.push(route.request().postDataJSON());
+      opened = true;
+      return route.fulfill({ json: { sessionId: 'session-fixture', targetUrl: draftUrl, filled: [], manualSteps: [] } });
+    }
+    return route.fulfill({ json: { enabled: true, opened, managedByWorker: opened, draftUrl: opened ? draftUrl : null,
+      filled: [], manualSteps: [], capture: null, manualRequired: true } });
+  });
+  await f.page.addInitScript(({ workspaceId }) => {
+    localStorage.setItem('matrixark-navigation:owner-fixture', JSON.stringify({ workspaceId, locations: { [workspaceId]: { section: 'tasks', itemId: 'task-fixture' } } }));
+  }, { workspaceId });
+  await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await f.page.getByRole('heading', { name: '原草稿与人工处理', exact: true }).waitFor();
+  assert.deepEqual(opens, [], '打开任务详情不能自动新建草稿或投稿');
+  await f.page.getByLabel('已有草稿编辑链接（选填）', { exact: true }).fill(draftUrl);
+  await f.page.getByRole('button', { name: '打开原草稿核对（不重新预填）', exact: true }).click();
+  await f.page.getByText('Worker 已保留浏览器，请直接在原窗口查看验证并核对结果。处理完后关闭窗口，其他排队任务才能继续使用浏览器。', { exact: true }).waitFor();
+  assert.deepEqual(opens, [{ draftUrl }]);
+  assert.equal(f.task().status, 'unknown', '打开草稿不能把待核实任务标成发布成功');
+  assert.equal(await f.page.getByRole('button', { name: '关闭任务浏览器', exact: true }).count(), 0);
+  await mkdir(resolve('test-results/browser'), { recursive: true });
+  await f.page.screenshot({ path: resolve('test-results/browser/original-draft-review.png'), fullPage: true });
+  f.assertHealthy();
+});
+
+test('draft-only-verification-enables-rescheduling-the-original-task', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { loggedIn: true, seeded: true });
+  Object.assign(f.task(), { status: 'unknown', handedOffAt: null, executionChannel: 'manual', selectedMode: 'browser_auto' });
+  Object.assign(f.task().account, { platform: 'bilibili' });
+  Object.assign(f.task().variant, { platform: 'bilibili' });
+  const actions = [];
+  await f.page.context().route(`**${scope}/tasks/task-fixture/browser`, route => route.fulfill({ json: {
+    enabled: true, opened: false, draftUrl: 'https://member.bilibili.com/platform/upload/text/new-edit?aid=123456',
+    filled: [], manualSteps: [], capture: null, manualRequired: true,
+  } }));
+  for (const action of ['verify', 'retry']) await f.page.context().route(`**${scope}/tasks/task-fixture/${action}`, route => {
+    const body = route.request().postDataJSON();
+    actions.push({ action, body });
+    if (action === 'verify') f.task().status = 'verified';
+    else {
+      assert.equal(f.task().status, 'verified');
+      Object.assign(f.task(), { status: 'scheduled', scheduledAt: body.scheduledAt });
+    }
+    return route.fulfill({ json: f.task() });
+  });
+  await f.page.addInitScript(({ workspaceId }) => {
+    localStorage.setItem('matrixark-navigation:owner-fixture', JSON.stringify({ workspaceId, locations: { [workspaceId]: { section: 'tasks', itemId: 'task-fixture' } } }));
+  }, { workspaceId });
+  await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await f.page.getByRole('button', { name: '重新排期重试', exact: true }).waitFor();
+  await f.page.getByRole('button', { name: '核对发布结果', exact: true }).click();
+  await f.page.getByLabel('核对结论').selectOption('not_received');
+  await f.page.getByLabel('已核对原草稿与已审版本一致（含图片、封面），允许下次排期复用').check();
+  await f.page.getByLabel('核对依据', { exact: true }).fill('确认仅在草稿中，审核中和已发布无该稿，原草稿内容一致');
+  await f.page.getByRole('button', { name: '确认核对发布结果', exact: true }).click();
+  await f.page.getByRole('button', { name: '重新排期重试', exact: true }).click();
+  await f.page.getByRole('button', { name: '确认重新排期重试', exact: true }).click();
+  await f.page.getByText('到计划时间后，系统将通过本机浏览器自动填写并提交已审版本；提交成功后仍需核对平台审核与发布状态。', { exact: true }).waitFor();
+  assert.equal(actions[0].body.outcome, 'not_received');
+  assert.equal(actions[0].body.draftConfirmed, true);
+  assert.equal(actions[1].action, 'retry');
+  assert.ok(new Date(actions[1].body.scheduledAt) > new Date());
+  assert.equal(f.task().status, 'scheduled');
+  assert.equal(f.calls.filter(call => call.method === 'POST' && call.path.endsWith('/tasks')).length, 0, '重排不创建新任务');
+  f.assertHealthy();
+});
+
+test('task-selection-survives-list-refresh-and-page-reload', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { loggedIn: true, seeded: true });
+  Object.assign(f.task(), { status: 'scheduled', handedOffAt: null, executionChannel: null });
+  const second = structuredClone(f.task());
+  second.id = 'task-second';
+  second.variant.title = '需要保持选中的第二条任务';
+  let includeSecond = true;
+  await f.page.context().route(`**${scope}/tasks?*`, route => route.fulfill({ json: {
+    items: includeSecond ? [f.task(), second] : [f.task()], nextCursor: null,
+  } }));
+  await f.page.context().route(`**${scope}/tasks/task-second`, route => route.fulfill({ json: second }));
+  await f.page.addInitScript(({ workspaceId }) => {
+    if (!localStorage.getItem('matrixark-navigation:owner-fixture')) localStorage.setItem('matrixark-navigation:owner-fixture',
+      JSON.stringify({ workspaceId, locations: { [workspaceId]: { section: 'tasks', itemId: 'task-fixture' } } }));
+  }, { workspaceId });
+  await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await f.page.getByRole('button').filter({ hasText: second.variant.title }).click();
+  await f.page.getByRole('heading', { name: second.variant.title, exact: true }).waitFor();
+  await f.page.waitForFunction(({ workspaceId }) => JSON.parse(localStorage.getItem('matrixark-navigation:owner-fixture'))
+    ?.locations?.[workspaceId]?.itemId === 'task-second', { workspaceId });
+  includeSecond = false;
+  await f.page.getByRole('button', { name: '刷新任务', exact: true }).click();
+  await f.page.getByRole('button').filter({ hasText: second.variant.title }).waitFor({ state: 'hidden' });
+  assert.equal(await f.page.getByRole('heading', { name: second.variant.title, exact: true }).count(), 1,
+    '当前任务不在列表页中时，刷新仍保留它的详情');
+  await f.page.reload();
+  await f.page.getByRole('heading', { name: second.variant.title, exact: true }).waitFor();
+  assert.equal(await f.page.getByRole('heading', { name: f.task().variant.title, exact: true }).count(), 0);
+  f.assertHealthy();
+});
+
+test('unknown-task-can-verify-and-reschedule-without-losing-a-partial-success', { timeout: 60_000 }, async t => {
+  const f = await fixture(t, { loggedIn: true, seeded: true });
+  Object.assign(f.task(), { status: 'unknown', handedOffAt: null, executionChannel: 'manual', selectedMode: 'browser_auto' });
+  const actions = [];
+  let retries = 0;
+  await f.page.context().route(`**${scope}/tasks/task-fixture/browser`, route => route.fulfill({ json: {
+    enabled: true, opened: false, filled: [], manualSteps: [], capture: null,
+  } }));
+  for (const action of ['verify', 'retry']) await f.page.context().route(`**${scope}/tasks/task-fixture/${action}`, route => {
+    const body = route.request().postDataJSON();
+    actions.push({ action, body });
+    if (action === 'verify') f.task().status = 'verified';
+    else if (++retries === 1) return route.fulfill({ status: 503, json: { message: '模拟排期保存失败，请重试' } });
+    else Object.assign(f.task(), { status: 'scheduled', scheduledAt: body.scheduledAt });
+    return route.fulfill({ json: f.task() });
+  });
+  await f.page.addInitScript(({ workspaceId }) => {
+    localStorage.setItem('matrixark-navigation:owner-fixture', JSON.stringify({ workspaceId, locations: {
+      [workspaceId]: { section: 'tasks', itemId: 'task-fixture' },
+    } }));
+  }, { workspaceId });
+  await f.page.goto(process.env.MATRIXARK_E2E_BASE_URL);
+  await f.page.getByRole('button', { name: '重新排期重试', exact: true }).click();
+  await f.page.getByLabel('核对依据', { exact: true }).fill('已确认只有草稿，没有审核中或已发布记录');
+  await f.page.getByLabel('已核对原草稿与已审版本一致（含图片、封面），允许下次排期复用').check();
+  await f.page.getByRole('button', { name: '确认重新排期重试', exact: true }).click();
+  await f.page.getByRole('alert').filter({ hasText: '模拟排期保存失败，请重试' }).waitFor();
+  await f.page.getByRole('button', { name: '刷新任务', exact: true }).click();
+  // 详情轮询读到 verified 后，重排表单及错误仍须保留。
+  await f.page.waitForResponse(response => response.url().endsWith(`${scope}/tasks/task-fixture`) && response.request().method() === 'GET');
+  await f.page.getByRole('button', { name: '确认重新排期重试', exact: true }).click();
+  await f.page.getByText('到计划时间后，系统将通过本机浏览器自动填写并提交已审版本；提交成功后仍需核对平台审核与发布状态。', { exact: true }).waitFor();
+  assert.deepEqual(actions.map(({ action }) => action), ['verify', 'retry', 'retry']);
+  assert.equal(actions[0].body.draftConfirmed, true);
+  assert.equal(actions[0].body.outcome, 'not_received');
+  assert.equal(f.task().status, 'scheduled');
+  f.assertHealthy();
+});
